@@ -40,6 +40,7 @@ const DEFAULT_CONFIG = {
   ctrlClickSelectionEnabled: true,
   theme: "",
   ignoredVersion: "",
+  appUpdateCheckDisabled: false,
   lastUpdateCheckTime: "",
   snapshotDirectory: "",
   mapSyncServer: "cd.fastbot.top",
@@ -103,6 +104,7 @@ export function saveConfig(config) {
     workshopFixedIP: configCache.workshopFixedIP,
     // Server view changes use their own setter; old preference snapshots cannot undo them.
     serverDisplayMode: configCache.serverDisplayMode,
+    appUpdateCheckDisabled: configCache.appUpdateCheckDisabled,
   });
   const savePromise = SaveAppConfig(configCache);
   savePromise.catch((error) => {

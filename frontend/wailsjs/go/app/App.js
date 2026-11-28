@@ -590,6 +590,10 @@ export function SetAddonListOrder(arg1) {
   return window['go']['app']['App']['SetAddonListOrder'](arg1);
 }
 
+export function SetAppUpdateCheckEnabled(arg1) {
+  return window['go']['app']['App']['SetAppUpdateCheckEnabled'](arg1);
+}
+
 export function SetModRotation(arg1) {
   return window['go']['app']['App']['SetModRotation'](arg1);
 }

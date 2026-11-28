@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	configMigrationVersion       = 6
+	configMigrationVersion       = 7
 	localStorageMigrationVersion = 2
 )
 
@@ -141,6 +141,7 @@ func (a *App) loadConfig() {
 	}
 	a.theme = config.Theme
 	a.ignoredVersion = config.IgnoredVersion
+	a.appUpdateCheckDisabled = config.AppUpdateCheckDisabled
 	a.lastUpdateCheckTime = config.LastUpdateCheckTime
 	a.snapshotDirectory = strings.TrimSpace(config.SnapshotDirectory)
 	a.mapSyncServer = defaultString(config.MapSyncServer, defaultMapSyncServer)
@@ -224,6 +225,7 @@ func (a *App) snapshotConfigLocked() ConfigFile {
 		CtrlClickSelectionEnabled:      &ctrlClickSelectionEnabled,
 		Theme:                          a.theme,
 		IgnoredVersion:                 a.ignoredVersion,
+		AppUpdateCheckDisabled:         a.appUpdateCheckDisabled,
 		LastUpdateCheckTime:            a.lastUpdateCheckTime,
 		WindowState:                    windowState,
 		SnapshotDirectory:              a.snapshotDirectory,
@@ -247,6 +249,7 @@ func (a *App) writeConfigFile(config ConfigFile) error {
 	config.MapSyncProtectedFiles = append([]string{}, a.mapSyncProtectedFiles...)
 	config.MapSyncProtectionDetails = maps.Clone(a.mapSyncProtectionDetails)
 	config.APILine = string(a.apiLineLocked())
+	config.AppUpdateCheckDisabled = a.appUpdateCheckDisabled
 	preferredIP, fixedIP := a.workshopPreferredIP, a.workshopFixedIP
 	config.WorkshopPreferredIP = &preferredIP
 	config.WorkshopFixedIP = &fixedIP
@@ -293,6 +296,21 @@ func (a *App) GetConfigMigrationVersion() int {
 
 func (a *App) GetAppConfig() ConfigFile {
 	return a.snapshotConfig()
+}
+
+func (a *App) SetAppUpdateCheckEnabled(enabled bool) error {
+	a.configWriteMu.Lock()
+	defer a.configWriteMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	config := a.snapshotConfigLocked()
+	config.AppUpdateCheckDisabled = !enabled
+	if err := a.writeConfigFileLocked(config); err != nil {
+		return err
+	}
+	a.appUpdateCheckDisabled = !enabled
+	return nil
 }
 
 func (a *App) SaveAppConfig(config ConfigFile) error {

@@ -299,6 +299,8 @@ export function SetAPILine(arg1:string):Promise<void>;
 
 export function SetAddonListOrder(arg1:Array<string>):Promise<void>;
 
+export function SetAppUpdateCheckEnabled(arg1:boolean):Promise<void>;
+
 export function SetModRotation(arg1:app.RotationConfig):Promise<void>;
 
 export function SetRootDirectory(arg1:string):Promise<void>;

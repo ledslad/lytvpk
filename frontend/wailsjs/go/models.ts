@@ -187,6 +187,7 @@ export namespace app {
 	    ctrlClickSelectionEnabled?: boolean;
 	    theme: string;
 	    ignoredVersion: string;
+	    appUpdateCheckDisabled?: boolean;
 	    lastUpdateCheckTime: string;
 	    windowState?: WindowState;
 	    snapshotDirectory?: string;
@@ -225,6 +226,7 @@ export namespace app {
 	        this.ctrlClickSelectionEnabled = source["ctrlClickSelectionEnabled"];
 	        this.theme = source["theme"];
 	        this.ignoredVersion = source["ignoredVersion"];
+	        this.appUpdateCheckDisabled = source["appUpdateCheckDisabled"];
 	        this.lastUpdateCheckTime = source["lastUpdateCheckTime"];
 	        this.windowState = this.convertValues(source["windowState"], WindowState);
 	        this.snapshotDirectory = source["snapshotDirectory"];

@@ -2,13 +2,24 @@ let getConfig;
 let saveConfig;
 let EventsOn;
 let CheckUpdate;
+let SetAppUpdateCheckEnabled;
+let updateConfigCache;
 let GetMirrorsInitial;
 let TestMirrorsLatency;
 let DoUpdate;
 let RestartApplication;
+let updateRequest;
+let startupUpdateTimer;
+let periodicUpdateTimer;
+let updateScheduleRevision = 0;
+let promptedVersion;
+
+const APP_UPDATE_START_DELAY = 5000;
+const APP_UPDATE_CHECK_INTERVAL = 60 * 60 * 1000;
 
 export function configureUpdates(deps) {
   ({ getConfig, saveConfig, EventsOn, CheckUpdate, GetMirrorsInitial, TestMirrorsLatency, DoUpdate, RestartApplication } = deps);
+  ({ SetAppUpdateCheckEnabled, updateConfigCache } = deps);
 }
 
 const updateNoteCategories = [
@@ -153,31 +164,56 @@ function setReleaseNotesView(container, buttons, rawNote, view) {
   renderReleaseNotes(container, rawNote, view);
 }
 
-export async function checkAndInstallUpdate() {
+export function requestAppUpdate() {
+  updateRequest ??= Promise.resolve().then(CheckUpdate).finally(() => {
+    updateRequest = undefined;
+  });
+  return updateRequest;
+}
+
+export function startAppUpdateChecks() {
+  clearTimeout(startupUpdateTimer);
+  clearInterval(periodicUpdateTimer);
+  const revision = ++updateScheduleRevision;
+  if (getConfig().appUpdateCheckDisabled) return;
+  const check = () => checkAppUpdateInBackground(revision);
+  startupUpdateTimer = setTimeout(check, APP_UPDATE_START_DELAY);
+  periodicUpdateTimer = setInterval(check, APP_UPDATE_CHECK_INTERVAL);
+}
+
+export async function setAppUpdateCheckEnabled(enabled) {
+  await SetAppUpdateCheckEnabled(enabled);
+  updateConfigCache({ appUpdateCheckDisabled: !enabled });
+  startAppUpdateChecks();
+}
+
+function isUpdateModalOpen() {
+  const modal = document.getElementById("update-modal");
+  return modal && !modal.classList.contains("hidden");
+}
+
+async function checkAppUpdateInBackground(revision) {
+  if (revision !== updateScheduleRevision || isUpdateModalOpen()) return;
   try {
-    const info = await CheckUpdate();
+    const info = await requestAppUpdate();
+    if (revision !== updateScheduleRevision) return;
 
     // 更新关于页面的版本显示
     const verDisplay = document.getElementById("current-version-display");
-    if (verDisplay) {
+    if (verDisplay && info.current_ver) {
       verDisplay.textContent = `v${info.current_ver}`;
     }
 
     if (info.error) {
-      console.error("检查更新出错:", info.error);
+      if (info.error.startsWith("上次更新安装失败：")) {
+        showMessageModal("更新安装失败", info.error);
+      }
       return;
     }
 
-    if (info.has_update) {
-      // 检查是否已忽略此版本
-      const config = getConfig();
-      if (config.ignoredVersion === info.latest_ver) {
-        console.log("已忽略版本:", info.latest_ver);
-        return;
-      }
-      showUpdateModal(info);
-    } else {
-      console.log("当前已是最新版本");
+    if (info.has_update && info.latest_ver !== getConfig().ignoredVersion &&
+        info.latest_ver !== promptedVersion && !isUpdateModalOpen()) {
+      await showUpdateModal(info);
     }
   } catch (e) {
     console.error(e);
@@ -185,22 +221,26 @@ export async function checkAndInstallUpdate() {
 }
 
 // 手动检查更新 (按钮触发)
-export async function manualCheckUpdate() {
-  const btn = document.getElementById("check-update-btn");
-  const msgDiv = document.getElementById("update-status-msg");
+export async function manualCheckUpdate({
+  buttonId = "check-update-btn",
+  statusId = "update-status-msg",
+} = {}) {
+  const btn = document.getElementById(buttonId);
+  const msgDiv = document.getElementById(statusId);
   const verDisplay = document.getElementById("current-version-display");
 
-  if (!btn) return;
+  if (!btn || !msgDiv || btn.disabled) return;
 
+  const buttonLabel = btn.textContent;
   btn.disabled = true;
   btn.textContent = "检查中...";
   msgDiv.classList.add("hidden");
   msgDiv.className = "update-msg hidden"; // reset classes
 
   try {
-    const info = await CheckUpdate();
+    const info = await requestAppUpdate();
 
-    if (verDisplay) {
+    if (verDisplay && info.current_ver) {
       verDisplay.textContent = `v${info.current_ver}`;
     }
 
@@ -209,11 +249,11 @@ export async function manualCheckUpdate() {
       msgDiv.classList.add("error");
       msgDiv.classList.remove("hidden");
     } else if (info.has_update) {
-      msgDiv.innerHTML = `发现新版本: <strong>v${info.latest_ver}</strong>`;
+      msgDiv.textContent = `发现新版本 v${info.latest_ver}`;
       msgDiv.classList.add("success");
       msgDiv.classList.remove("hidden");
 
-      showUpdateModal(info);
+      if (!isUpdateModalOpen()) await showUpdateModal(info);
     } else {
       msgDiv.textContent = `当前已是最新版本 (v${info.latest_ver})`;
       msgDiv.classList.add("success");
@@ -225,12 +265,13 @@ export async function manualCheckUpdate() {
     msgDiv.classList.remove("hidden");
   } finally {
     btn.disabled = false;
-    btn.textContent = "检查更新";
+    btn.textContent = buttonLabel;
   }
 }
 
 // 显示更新弹窗
 export async function showUpdateModal(info) {
+  if (isUpdateModalOpen()) return;
   const modal = document.getElementById("update-modal");
   const newVer = document.getElementById("new-version-number");
   const curVer = document.getElementById("current-version-number");
@@ -609,6 +650,7 @@ export async function showUpdateModal(info) {
   cancelBtn.onclick = cleanup;
   closeBtn.onclick = cleanup;
 
+  promptedVersion = info.latest_ver;
   modal.classList.remove("hidden");
 }
 

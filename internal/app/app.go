@@ -118,6 +118,7 @@ type App struct {
 	ctrlClickSelectionEnabled      bool
 	theme                          string
 	ignoredVersion                 string
+	appUpdateCheckDisabled         bool
 	lastUpdateCheckTime            string
 	windowState                    WindowState
 	configDir                      string
@@ -160,10 +161,11 @@ type ConfigFile struct {
 	CtrlClickSelectionEnabled      *bool              `json:"ctrlClickSelectionEnabled,omitempty"`
 	Theme                          string             `json:"theme"`
 	IgnoredVersion                 string             `json:"ignoredVersion"`
+	AppUpdateCheckDisabled         bool               `json:"appUpdateCheckDisabled,omitempty"`
 	LastUpdateCheckTime            string             `json:"lastUpdateCheckTime"`
 	WindowState                    *WindowState       `json:"windowState,omitempty"`
 	SnapshotDirectory              string             `json:"snapshotDirectory,omitempty"`
-	// v2: localStorage migrated; v3: workshop DNS; v4: sorting; v5: API line; v6: server view.
+	// v2: localStorage migrated; v3: workshop DNS; v4: sorting; v5: API line; v6: server view; v7: app update preference.
 	MapSyncServer            string                                    `json:"mapSyncServer"`
 	MapSyncProtectedFiles    []string                                  `json:"mapSyncProtectedFiles,omitempty"`
 	MapSyncProtectionDetails map[string]ServerMapSyncProtectionDetails `json:"mapSyncProtectionDetails,omitempty"`

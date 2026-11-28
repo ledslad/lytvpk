@@ -7,11 +7,13 @@ export { loadIPOptionsForDropdown } from "./preferred-ip.js";
 import { getAPILineSnapshot, isCurrentAPILine } from "../../core/api-line.js";
 import { showWorkshopRequestError } from "../workshop/request-error.js";
 import { showWorkshopUpdateResult } from "../update/workshop-check.js";
+import { manualCheckUpdate, setAppUpdateCheckEnabled } from "../update/updates.js";
 
 const SETTINGS_NAV_ICONS = {
   network: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20"/><path d="M12 2a15.3 15.3 0 0 0 0 20"/></svg>`,
   interface: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8"/><path d="M12 18v2"/></svg>`,
   workshop: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 1 7 7c0 2.38-1.19 4.47-3 5.74V17a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2v-2.26C6.19 13.47 5 11.38 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg>`,
+  updates: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>`,
   storage: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>`,
 };
 
@@ -74,10 +76,31 @@ export async function renderSettingsPage({
         <button class="settings-nav-item active" data-panel="network">网络设置</button>
         <button class="settings-nav-item" data-panel="interface">界面设置</button>
         <button class="settings-nav-item" data-panel="workshop">工坊设置</button>
+        <button class="settings-nav-item" data-panel="updates">程序更新</button>
       </div>
       <div class="settings-content">
         <div class="settings-panels-track">
         <div class="settings-panel active" id="settings-panel-network"></div>
+
+        <div class="settings-panel" id="settings-panel-updates">
+          <div class="setting-card">
+            <div class="setting-card-title">LytVPK 版本</div>
+            <div class="setting-row">
+              <div class="setting-row-info">
+                <label class="setting-row-label" for="settings-app-update-enabled">自动检查更新</label>
+                <div class="setting-row-desc">启动后检查程序新版本，运行期间每小时复查</div>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="settings-app-update-enabled" ${getConfig().appUpdateCheckDisabled ? "" : "checked"}>
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div id="settings-app-update-status" class="update-msg hidden" role="status"></div>
+              <button type="button" class="trigger-check-btn" id="settings-app-update-check">立即检查</button>
+            </div>
+          </div>
+        </div>
 
         <div class="settings-panel" id="settings-panel-interface">
           <div class="setting-card">
@@ -285,6 +308,7 @@ export async function renderSettingsPage({
     renderTagFilters,
     refreshFilesKeepFilter,
     showNotification,
+    showError,
     SetWorkshopMetaEnabled,
     SetWorkshopUpdateCheckEnabled,
     SetWorkshopBrowserTarget,
@@ -299,6 +323,22 @@ export async function renderSettingsPage({
 
 function bindSettingsPage(deps) {
   enhanceSettingsNav();
+
+  document.getElementById("settings-app-update-enabled")?.addEventListener("change", async (event) => {
+    const control = event.currentTarget;
+    control.disabled = true;
+    try {
+      await setAppUpdateCheckEnabled(control.checked);
+    } catch (error) {
+      deps.showError("保存自动检查设置失败：" + error);
+    } finally {
+      control.checked = !deps.getConfig().appUpdateCheckDisabled;
+      control.disabled = false;
+    }
+  });
+  document.getElementById("settings-app-update-check")?.addEventListener("click", () => {
+    void manualCheckUpdate({ buttonId: "settings-app-update-check", statusId: "settings-app-update-status" });
+  });
 
   document.querySelectorAll("#settings-page-content .settings-nav-item").forEach((item) => {
     item.addEventListener("click", () => {

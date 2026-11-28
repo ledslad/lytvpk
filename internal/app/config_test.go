@@ -574,3 +574,34 @@ func legacyMigrationPayload() LocalStorageMigrationPayload {
 		WatchLaterItems:     `[{"publishedfileid":"123","title":"Item","preview_url":"https://example.test/a.jpg","views":10,"subscriptions":20,"favorited":30,"file_type":0,"addedAt":"2026-05-19T00:00:00.000Z"}]`,
 	}
 }
+func TestAppUpdateCheckPreferencePersistsAndSurvivesGeneralSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"migrationVersion":6,"theme":"dark"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{configPath: path}
+	a.loadConfig()
+	previous := a.GetAppConfig()
+	if previous.AppUpdateCheckDisabled || previous.Theme != "dark" || previous.MigrationVersion != configMigrationVersion {
+		t.Fatalf("legacy preference: %+v", previous)
+	}
+	if err := a.SetAppUpdateCheckEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SaveAppConfig(previous); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &App{configPath: path}
+	restarted.loadConfig()
+	if !restarted.GetAppConfig().AppUpdateCheckDisabled {
+		t.Fatal("disabled value was overwritten by the general save")
+	}
+	if err := restarted.SetAppUpdateCheckEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	reopened := &App{configPath: path}
+	reopened.loadConfig()
+	if reopened.GetAppConfig().AppUpdateCheckDisabled {
+		t.Fatal("re-enabled value did not persist")
+	}
+}

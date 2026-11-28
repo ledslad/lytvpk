@@ -53,6 +53,8 @@ import {
 } from "./servers/panel-modal.js";
 import {
   configureUpdates,
+  startAppUpdateChecks,
+  requestAppUpdate,
   manualCheckUpdate,
   showUpdateModal,
 } from "./update/updates.js";
@@ -183,6 +185,7 @@ import {
   ExportServersToFile,
   GetMapName,
   CheckUpdate,
+  SetAppUpdateCheckEnabled,
   GetMirrorsInitial,
   TestMirrorsLatency,
   GetWorkshopIPSettings,
@@ -323,8 +326,10 @@ configureServers({
 configureUpdates({
   getConfig,
   saveConfig,
+  updateConfigCache,
   EventsOn,
   CheckUpdate,
+  SetAppUpdateCheckEnabled,
   GetMirrorsInitial,
   TestMirrorsLatency,
   DoUpdate,
@@ -617,6 +622,7 @@ async function initializeApp() {
   setupSettingsAndAboutListeners();
   setupEventListeners();
   setupWailsEvents();
+  startAppUpdateChecks();
   setupInputContextMenu();
   disableGlobalContextMenu();
   await checkInitialDirectory();
@@ -687,7 +693,7 @@ function setupSettingsAndAboutListeners() {
       renderAboutPage({
         BrowserOpenURL,
         GetAppVersion,
-        CheckUpdate,
+        CheckUpdate: requestAppUpdate,
         showUpdateModal,
       });
     }
