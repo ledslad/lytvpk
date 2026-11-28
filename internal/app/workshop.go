@@ -364,7 +364,11 @@ func buildWorkshopDetailsGroup(rootID string, main WorkshopFileDetails, children
 }
 
 func (a *App) fetchWorkshopDetails(payload string) ([]WorkshopFileDetails, error) {
-	req, err := http.NewRequest("POST", workshopParseWorkerURL, bytes.NewBuffer([]byte(payload)))
+	return a.fetchWorkshopDetailsWithContext(context.Background(), payload)
+}
+
+func (a *App) fetchWorkshopDetailsWithContext(ctx context.Context, payload string) ([]WorkshopFileDetails, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, workshopParseWorkerURL, bytes.NewBuffer([]byte(payload)))
 	if err != nil {
 		return nil, err
 	}

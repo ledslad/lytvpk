@@ -3,7 +3,8 @@ import {
   ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
   PreviewServerMapSync, StartServerMapSync, RestoreLastServerMapSync,
   PreviewServerMapSyncTrash, ClearServerMapSyncTrash,
-  GetServerMapSyncProtectedFiles, PreviewServerMapSyncProtection, SetServerMapSyncFileProtected,
+  GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
+  PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,
 } from "../../../../wailsjs/go/app/App";
 import { BrowserOpenURL } from "../../../../wailsjs/runtime/runtime";
 import { getConfig, saveConfig } from "../../core/config.js";
@@ -17,7 +18,8 @@ export function mountSafehousePage() {
     ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
     PreviewServerMapSync, StartServerMapSync, RestoreLastServerMapSync,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
-    GetServerMapSyncProtectedFiles, PreviewServerMapSyncProtection, SetServerMapSyncFileProtected,
+    GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
+    PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,
     getLocalProtectionFiles: () => appState.vpkFiles.filter((file) => file.location === "root"),
     BrowserOpenURL, getConfig, saveConfig, switchAppPage,
   });

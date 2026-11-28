@@ -1,9 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"maps"
+	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"vpk-manager/internal/platform/protocol"
 )
@@ -11,6 +15,36 @@ import (
 type ServerMapSyncProtectionCandidate struct {
 	Value   string   `json:"value"`
 	Matches []string `json:"matches"`
+}
+
+type ServerMapSyncProtectionDetails struct {
+	Title    string `json:"title,omitempty"`
+	Filename string `json:"filename,omitempty"`
+}
+
+func (a *App) LookupServerMapSyncProtectionWorkshop(id string) (ServerMapSyncProtectionDetails, error) {
+	if !protocol.IsValidWorkshopID(id) {
+		return ServerMapSyncProtectionDetails{}, errors.New("请输入有效的工坊 ID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	items, err := a.fetchWorkshopDetailsWithContext(ctx, "[\""+id+"\"]")
+	if err != nil {
+		return ServerMapSyncProtectionDetails{}, err
+	}
+	for _, item := range items {
+		if item.PublishedFileId == id && item.Result == 1 {
+			filename := strings.TrimSpace(item.Filename)
+			if filename != "" {
+				filename = path.Base(strings.ReplaceAll(filename, "\\", "/"))
+			}
+			title := strings.TrimSpace(item.Title)
+			if title != "" || filename != "" {
+				return ServerMapSyncProtectionDetails{Title: title, Filename: filename}, nil
+			}
+		}
+	}
+	return ServerMapSyncProtectionDetails{}, errors.New("未找到工坊项目信息")
 }
 
 func syncFileProtected(rules []string, filename, workshopID string) bool {
@@ -89,6 +123,16 @@ func (a *App) GetServerMapSyncProtectedFiles() []string {
 }
 
 func (a *App) SetServerMapSyncFileProtected(input string, protected bool) ([]string, error) {
+	return a.SetServerMapSyncProtectionRule(input, protected, ServerMapSyncProtectionDetails{})
+}
+
+func (a *App) GetServerMapSyncProtectionDetails() map[string]ServerMapSyncProtectionDetails {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return maps.Clone(a.mapSyncProtectionDetails)
+}
+
+func (a *App) SetServerMapSyncProtectionRule(input string, protected bool, detail ServerMapSyncProtectionDetails) ([]string, error) {
 	rule, err := normalizeSyncProtectionRule(input)
 	if err != nil {
 		return nil, err
@@ -104,20 +148,29 @@ func (a *App) SetServerMapSyncFileProtected(input string, protected bool) ([]str
 	defer a.mu.Unlock()
 
 	config := a.snapshotConfigLocked()
+	key := strings.ToLower(rule)
 	if protected {
 		if !syncFileProtected(config.MapSyncProtectedFiles, rule, "") {
 			config.MapSyncProtectedFiles = append(config.MapSyncProtectedFiles, rule)
 			slices.Sort(config.MapSyncProtectedFiles)
 		}
+		if detail.Title != "" || detail.Filename != "" {
+			if config.MapSyncProtectionDetails == nil {
+				config.MapSyncProtectionDetails = make(map[string]ServerMapSyncProtectionDetails)
+			}
+			config.MapSyncProtectionDetails[key] = detail
+		}
 	} else {
 		config.MapSyncProtectedFiles = slices.DeleteFunc(config.MapSyncProtectedFiles, func(name string) bool {
 			return strings.EqualFold(name, rule)
 		})
+		delete(config.MapSyncProtectionDetails, key)
 	}
 	if err := a.writeConfigFileLocked(config); err != nil {
 		return nil, err
 	}
 	a.mapSyncProtectedFiles = config.MapSyncProtectedFiles
+	a.mapSyncProtectionDetails = config.MapSyncProtectionDetails
 	a.mapSyncPlan = nil
 	return append([]string{}, a.mapSyncProtectedFiles...), nil
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"vpk-manager/internal/parser"
 	"vpk-manager/internal/platform/protocol"
 )
 
@@ -52,6 +53,7 @@ type serverSyncManifest struct {
 }
 type ServerSyncLocal struct {
 	Name       string `json:"name"`
+	Title      string `json:"title,omitempty"`
 	Size       int64  `json:"size"`
 	Modified   int64  `json:"modified"`
 	WorkshopID string `json:"workshop_id"`
@@ -193,6 +195,7 @@ func scanSyncLocal(root string) ([]ServerSyncLocal, error) {
 		}
 		if meta != nil {
 			file.WorkshopID = meta.WorkshopID
+			file.Title = strings.TrimSpace(meta.Title)
 		}
 		if file.WorkshopID == "" {
 			id := strings.TrimSuffix(file.Name, filepath.Ext(file.Name))
@@ -331,6 +334,13 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 		// per-file deletion record, not VPK content classification, proves scope.
 		name := strings.ToLower(file.Name)
 		if !plan.AllowlistEnabled && !protectedLocal[name] && !serverProtectedLocal[name] && syncFileRemoved(file, manifest) {
+			if file.Title == "" {
+				// A title is display metadata. An unreadable VPK can still be
+				// identified by its exact filename or Workshop ID.
+				if info, err := parser.ParseVPKFile(filepath.Join(root, file.Name)); err == nil {
+					file.Title = defaultString(strings.TrimSpace(info.Campaign), strings.TrimSpace(info.Title))
+				}
+			}
 			plan.Cleanup = append(plan.Cleanup, file)
 		}
 	}

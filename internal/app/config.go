@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -135,6 +136,7 @@ func (a *App) loadConfig() {
 	a.snapshotDirectory = strings.TrimSpace(config.SnapshotDirectory)
 	a.mapSyncServer = defaultString(config.MapSyncServer, defaultMapSyncServer)
 	a.mapSyncProtectedFiles = config.MapSyncProtectedFiles
+	a.mapSyncProtectionDetails = config.MapSyncProtectionDetails
 	if config.WindowState != nil && config.WindowState.Width > 0 && config.WindowState.Height > 0 {
 		a.windowState = *config.WindowState
 	}
@@ -216,6 +218,7 @@ func (a *App) snapshotConfigLocked() ConfigFile {
 		SnapshotDirectory:              a.snapshotDirectory,
 		MapSyncServer:                  defaultString(a.mapSyncServer, defaultMapSyncServer),
 		MapSyncProtectedFiles:          append([]string{}, a.mapSyncProtectedFiles...),
+		MapSyncProtectionDetails:       maps.Clone(a.mapSyncProtectionDetails),
 		MigrationVersion:               a.migrationVersion,
 	}
 }
@@ -231,6 +234,7 @@ func (a *App) writeConfigFile(config ConfigFile) error {
 	}
 	config.WorkshopDNS = &dnsConfig
 	config.MapSyncProtectedFiles = append([]string{}, a.mapSyncProtectedFiles...)
+	config.MapSyncProtectionDetails = maps.Clone(a.mapSyncProtectionDetails)
 	if config.MigrationVersion < a.migrationVersion {
 		config.MigrationVersion = a.migrationVersion
 	}

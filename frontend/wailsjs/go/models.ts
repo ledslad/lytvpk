@@ -76,6 +76,20 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class ServerMapSyncProtectionDetails {
+	    title?: string;
+	    filename?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerMapSyncProtectionDetails(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.filename = source["filename"];
+	    }
+	}
 	export class WindowState {
 	    width: number;
 	    height: number;
@@ -162,6 +176,7 @@ export namespace app {
 	    snapshotDirectory?: string;
 	    mapSyncServer: string;
 	    mapSyncProtectedFiles?: string[];
+	    mapSyncProtectionDetails?: Record<string, ServerMapSyncProtectionDetails>;
 	    migrationVersion: number;
 	
 	    static createFrom(source: any = {}) {
@@ -197,6 +212,7 @@ export namespace app {
 	        this.snapshotDirectory = source["snapshotDirectory"];
 	        this.mapSyncServer = source["mapSyncServer"];
 	        this.mapSyncProtectedFiles = source["mapSyncProtectedFiles"];
+	        this.mapSyncProtectionDetails = this.convertValues(source["mapSyncProtectionDetails"], ServerMapSyncProtectionDetails, true);
 	        this.migrationVersion = source["migrationVersion"];
 	    }
 	
@@ -938,6 +954,7 @@ export namespace app {
 	}
 	export class ServerSyncLocal {
 	    name: string;
+	    title?: string;
 	    size: number;
 	    modified: number;
 	    workshop_id: string;
@@ -949,6 +966,7 @@ export namespace app {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
+	        this.title = source["title"];
 	        this.size = source["size"];
 	        this.modified = source["modified"];
 	        this.workshop_id = source["workshop_id"];
@@ -1048,6 +1066,7 @@ export namespace app {
 	        this.matches = source["matches"];
 	    }
 	}
+	
 	export class ServerMapSyncResult {
 	    queued: number;
 	    already_queued: number;

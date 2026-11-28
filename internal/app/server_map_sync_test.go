@@ -48,6 +48,34 @@ func TestMapSyncPlanProtectsInstalledDependenciesAndOnlyCleansExplicitMaps(t *te
 	}
 }
 
+func TestMapSyncCleanupDisplaysLocalTitles(t *testing.T) {
+	root := t.TempDir()
+	workshop := filepath.Join(root, "1844063615.vpk")
+	if err := os.WriteFile(workshop, []byte("test VPK"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveWorkshopMeta(workshop, WorkshopFileDetails{PublishedFileId: "1844063615", Title: "Land of oblivion"}); err != nil {
+		t.Fatal(err)
+	}
+	writeTestVPK(t, filepath.Join(root, "manual.vpk"), map[string][]byte{
+		"addoninfo.txt": []byte("\"AddonInfo\"\n{\n\"addontitle\" \"Manual campaign\"\n}\n"),
+	})
+	if err := os.WriteFile(filepath.Join(root, "untitled.vpk"), []byte("unreadable VPK"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	local, err := scanSyncLocal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := serverSyncManifest{Items: []serverSyncDeleted{
+		{ID: "1844063615", Status: "removed"}, {ID: "manual", Status: "removed"}, {ID: "untitled", Status: "removed"},
+	}}
+	cleanup := buildSyncPlan(defaultMapSyncServer, root, manifest, local).Cleanup
+	if len(cleanup) != 3 || cleanup[0].Title != "Land of oblivion" || cleanup[1].Title != "Manual campaign" || cleanup[2].Title != "" {
+		t.Fatalf("unexpected cleanup titles: %+v", cleanup)
+	}
+}
+
 func TestMapSyncRejectsMismatchedSnapshotAndIncompletePages(t *testing.T) {
 	for _, mode := range []string{"mismatch", "short", "rate", "ok"} {
 		t.Run(mode, func(t *testing.T) {

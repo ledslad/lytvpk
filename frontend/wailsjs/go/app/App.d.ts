@@ -125,6 +125,8 @@ export function GetSecondaryTags(arg1:string):Promise<Array<string>>;
 
 export function GetServerMapSyncProtectedFiles():Promise<Array<string>>;
 
+export function GetServerMapSyncProtectionDetails():Promise<Record<string, app.ServerMapSyncProtectionDetails>>;
+
 export function GetServerStorage():Promise<app.ServerStorage>;
 
 export function GetSnapshotDirectory():Promise<string>;
@@ -188,6 +190,8 @@ export function ListSnapshots():Promise<Array<app.SnapshotSummary>>;
 export function LoadSprayImportFiles(arg1:Array<string>):Promise<Array<app.SprayImportFilePayload>>;
 
 export function LogError(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function LookupServerMapSyncProtectionWorkshop(arg1:string):Promise<app.ServerMapSyncProtectionDetails>;
 
 export function ManualRotateMods(arg1:app.RotationConfig):Promise<void>;
 
@@ -272,6 +276,8 @@ export function SetModRotation(arg1:app.RotationConfig):Promise<void>;
 export function SetRootDirectory(arg1:string):Promise<void>;
 
 export function SetServerMapSyncFileProtected(arg1:string,arg2:boolean):Promise<Array<string>>;
+
+export function SetServerMapSyncProtectionRule(arg1:string,arg2:boolean,arg3:app.ServerMapSyncProtectionDetails):Promise<Array<string>>;
 
 export function SetSnapshotDirectory(arg1:string,arg2:boolean):Promise<void>;
 

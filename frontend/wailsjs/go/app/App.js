@@ -242,6 +242,10 @@ export function GetServerMapSyncProtectedFiles() {
   return window['go']['app']['App']['GetServerMapSyncProtectedFiles']();
 }
 
+export function GetServerMapSyncProtectionDetails() {
+  return window['go']['app']['App']['GetServerMapSyncProtectionDetails']();
+}
+
 export function GetServerStorage() {
   return window['go']['app']['App']['GetServerStorage']();
 }
@@ -368,6 +372,10 @@ export function LoadSprayImportFiles(arg1) {
 
 export function LogError(arg1, arg2, arg3) {
   return window['go']['app']['App']['LogError'](arg1, arg2, arg3);
+}
+
+export function LookupServerMapSyncProtectionWorkshop(arg1) {
+  return window['go']['app']['App']['LookupServerMapSyncProtectionWorkshop'](arg1);
 }
 
 export function ManualRotateMods(arg1) {
@@ -536,6 +544,10 @@ export function SetRootDirectory(arg1) {
 
 export function SetServerMapSyncFileProtected(arg1, arg2) {
   return window['go']['app']['App']['SetServerMapSyncFileProtected'](arg1, arg2);
+}
+
+export function SetServerMapSyncProtectionRule(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetServerMapSyncProtectionRule'](arg1, arg2, arg3);
 }
 
 export function SetSnapshotDirectory(arg1, arg2) {

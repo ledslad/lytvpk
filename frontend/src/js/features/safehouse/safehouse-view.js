@@ -86,12 +86,7 @@ function createCommunityView(parent, services) {
   const brand = element("div", "safehouse-brand");
   const brandMark = element("div", "safehouse-brand-mark");
   brandMark.appendChild(icon("home"));
-  const brandCopy = element("div", "safehouse-brand-copy");
-  brandCopy.append(
-    element("h2", "", "麻衣安全屋"),
-    element("p", "", "加入服务器，让本机地图与服务器保持同步。"),
-  );
-  brand.append(brandMark, brandCopy);
+  brand.append(brandMark, element("h2", "", "麻衣安全屋"));
   const statusActions = element("div", "community-sync-actions safehouse-header-actions");
   const refresh = withIcon(button("刷新状态", () => refreshStatuses()), "refresh");
   statusActions.append(refresh, withIcon(button("服务器说明", () => BrowserOpenURL(COMMUNITY_GUIDE_PAGE)), "external"));
@@ -109,9 +104,8 @@ function createCommunityView(parent, services) {
     identity.append(serverMark, serverCopy);
     const state = element("span", "community-server-state", "等待查询");
     const body = element("div", "community-server-body");
-    const title = element("div", "community-server-title", "状态尚未更新");
     const map = element("div", "community-server-map", "等待查询地图");
-    body.append(element("span", "safehouse-field-label", "当前地图"), map, title);
+    body.append(map);
     const footer = element("div", "community-server-footer");
     const address = element("div", "community-server-address");
     const info = element("div", "community-server-info", "");
@@ -121,12 +115,12 @@ function createCommunityView(parent, services) {
       try { await ConnectToServer(preset.address); }
       catch (error) { info.textContent = `连接失败：${String(error?.message || error)}`; }
       finally { connect.disabled = false; }
-    }, true);
+    });
     withIcon(connect, "arrow");
     cardHeading.append(identity, state);
     footer.append(address, connect);
     card.append(cardHeading, body, footer);
-    statusViews.set(preset.id, { state, title, map, info });
+    statusViews.set(preset.id, { state, map, info });
     cards.appendChild(card);
   }
   view.append(heading, cards);
@@ -136,7 +130,7 @@ function createCommunityView(parent, services) {
   const syncMark = element("div", "safehouse-section-mark");
   syncMark.appendChild(icon("sync"));
   const syncCopy = element("div");
-  syncCopy.append(element("h3", "", "同步服务器地图"), element("p", "", "先预览变更，再将缺图加入下载队列。"));
+  syncCopy.append(element("h3", "", "同步服务器地图"));
   syncHeading.append(syncMark, syncCopy);
   const sourceField = element("div", "safehouse-source-field");
   const sourceRow = element("div", "map-sync-source-row");
@@ -151,18 +145,21 @@ function createCommunityView(parent, services) {
   source.addEventListener("input", () => {
     invalidatePlan();
     preview.disabled = sourceIsDirty();
+    message.textContent = preview.disabled ? "请先保存同步来源。" : "尚未预览";
+    message.dataset.state = "";
   });
   const settings = button("保存", () => saveSource());
+  settings.setAttribute("aria-label", "保存同步来源");
   sourceRow.append(source, settings);
   sourceField.append(sourceLabel, sourceRow);
   const directoryRow = element("div", "safehouse-directory");
   const directory = element("p", "community-sync-directory");
   directoryRow.append(icon("folder"), directory);
-  const note = element("p", "community-sync-note", "旧地图及资源分卷移入 addons/disabled/server-sync-*，可恢复；清空只删除这些同步备份，手动禁用的文件不受影响。");
   const toolbar = element("div", "safehouse-sync-toolbar");
   const actions = element("div", "community-sync-actions");
   const secondaryActions = element("div", "community-sync-actions safehouse-secondary-actions");
   const preview = withIcon(button("预览变更", () => previewSync(), true), "sync");
+  preview.classList.add("safehouse-preview-button");
   const apply = button("同步地图", () => applySync());
   apply.classList.add("safehouse-apply");
   apply.disabled = true;
@@ -171,29 +168,28 @@ function createCommunityView(parent, services) {
   emptyTrash.classList.add("safehouse-empty-trash");
   const downloads = button("查看下载任务", () => switchAppPage("downloads"));
   actions.append(preview, apply);
-  secondaryActions.append(restore, emptyTrash, downloads);
-  toolbar.append(actions, secondaryActions);
+  secondaryActions.append(restore, emptyTrash);
+  toolbar.append(actions);
   const cleanupLabel = element("label", "community-sync-checkbox");
   const cleanup = element("input");
   cleanup.type = "checkbox";
   cleanup.checked = true;
-  cleanupLabel.append(cleanup, document.createTextNode("同时清理服务器已删除的旧地图"), element("span", "safehouse-recoverable", "可恢复"));
+  cleanupLabel.append(cleanup, element("span", "", "清理服务器已删除的旧图（可恢复）"));
   const cleanupOptions = element("div", "safehouse-cleanup-options");
-  const serverDownloadLabel = element("label", "community-sync-checkbox safehouse-server-download");
+  const serverDownloadLabel = element("label", "community-sync-checkbox");
   const serverDownload = element("input");
   serverDownload.type = "checkbox";
   serverDownload.checked = false;
   serverDownload.id = "safehouse-server-download";
-  serverDownloadLabel.append(serverDownload, document.createTextNode("全部从服务器下载（跳过 Steam 工坊）"));
-  const verifyLabel = element("label", "community-sync-checkbox safehouse-server-download");
+  serverDownloadLabel.append(serverDownload, element("span", "", "从服务器下载（跳过 Steam 工坊）"));
+  const verifyLabel = element("label", "community-sync-checkbox");
   const verifyMaps = element("input");
   verifyMaps.type = "checkbox";
   verifyMaps.checked = false;
   verifyMaps.id = "safehouse-verify-maps";
-  verifyLabel.append(verifyMaps, document.createTextNode("校验地图内容，不一致时从成都下载站替换"));
+  verifyLabel.append(verifyMaps, element("span", "", "校验内容，发现差异时从成都下载站替换"));
   function invalidateSourcePreview() {
     invalidatePlan();
-    lists.replaceChildren();
     message.textContent = "同步选项已更改，请重新预览。";
     message.dataset.state = "";
   }
@@ -203,28 +199,36 @@ function createCommunityView(parent, services) {
     serverDownload.disabled = verifyMaps.checked;
     invalidateSourcePreview();
   });
-  const cleanupNote = element("div", "safehouse-cleanup-note");
-  cleanupNote.append(icon("shield"), note);
-  cleanupOptions.append(cleanupLabel, serverDownloadLabel, verifyLabel, cleanupNote);
-  const message = element("p", "community-sync-message", "预览后可展开查看待下载与待清理的地图。");
+  cleanupOptions.append(cleanupLabel, serverDownloadLabel, verifyLabel);
+  const message = element("p", "community-sync-message", "尚未预览");
   message.setAttribute("role", "status");
   message.setAttribute("aria-live", "polite");
   const lists = element("div", "community-sync-lists");
-  const protection = createSyncProtectionPanel(services, () => {
+  const totals = element("dl", "safehouse-sync-totals");
+  const protection = createSyncProtectionPanel(services, icon("shield"), () => {
     invalidatePlan();
-    lists.replaceChildren();
     message.textContent = "本机保护白名单已更新，请重新预览。";
     message.dataset.state = "success";
   });
-  const downloadHelp = element("p", "community-sync-note", "网站地图（无工坊 ID）按文件名和大小比对。下载失败请到 ");
-  const downloadLink = element("a", "", COMMUNITY_MAP_WEBSITE);
+  const downloadLink = element("a", "safehouse-map-link", "地图下载站");
   downloadLink.href = COMMUNITY_MAP_WEBSITE;
   downloadLink.addEventListener("click", (event) => {
     event.preventDefault();
     BrowserOpenURL(COMMUNITY_MAP_WEBSITE);
   });
-  downloadHelp.append(downloadLink, document.createTextNode(" 手动下载。"));
-  sync.append(syncHeading, directoryRow, sourceField, toolbar, cleanupOptions, protection, message, lists, downloadHelp);
+  const syncHeader = element("header", "safehouse-sync-header");
+  syncHeader.append(syncHeading, downloads);
+  const settingsPanel = element("div", "safehouse-sync-settings");
+  settingsPanel.append(sourceField, directoryRow, cleanupOptions);
+  const previewPanel = element("div", "safehouse-sync-preview");
+  previewPanel.append(element("h4", "", "同步预览"), message, totals, lists, toolbar);
+  const workspace = element("div", "safehouse-sync-workspace");
+  workspace.append(settingsPanel, previewPanel);
+  const utilities = element("div", "safehouse-sync-utilities");
+  const recycle = element("div", "safehouse-sync-recycle");
+  recycle.append(element("span", "", "同步回收站"), secondaryActions);
+  utilities.append(recycle, downloadLink);
+  sync.append(syncHeader, protection, workspace, utilities);
   view.appendChild(sync);
   parent.prepend(view);
 
@@ -252,9 +256,15 @@ function createCommunityView(parent, services) {
   }
 
   function invalidatePlan() {
+    if (currentPlan) {
+      message.textContent = "预览已失效，请重新预览。";
+      message.dataset.state = "";
+    }
     currentPlan = null;
     apply.disabled = true;
     cleanup.disabled = busy;
+    totals.replaceChildren();
+    lists.replaceChildren();
   }
 
   function fail(error) {
@@ -274,7 +284,6 @@ function createCommunityView(parent, services) {
       source.dataset.source = server;
       message.textContent = "同步来源已保存，请重新预览。";
       message.dataset.state = "success";
-      lists.replaceChildren();
     } catch (error) {
       try { await saveConfig({ mapSyncServer: previous }); } catch { /* Keep the original error. */ }
       fail(error);
@@ -320,7 +329,7 @@ function createCommunityView(parent, services) {
           output.state.textContent = "暂不可用";
         }
         output.state.dataset.state = available ? "online" : "offline";
-        output.title.textContent = available ? (server.server_name || preset.mode) : "服务器离线或暂时无法查询";
+        output.map.title = server?.server_name || "";
         const chapter = server?.chapter && server?.chapter_count ? ` ${server.chapter}/${server.chapter_count}` : "";
         output.map.textContent = available ? `${server.map_title || server.map || "未知地图"}${chapter}` : "暂无地图信息";
         output.info.textContent = available ? `查询延迟 ${Number(server.ping_ms) || 0} ms` : "可尝试直接连接";
@@ -331,7 +340,7 @@ function createCommunityView(parent, services) {
         const output = statusViews.get(preset.id);
         output.state.textContent = "状态查询失败";
         output.state.dataset.state = "error";
-        output.title.textContent = preset.mode;
+        output.map.title = "";
         output.map.textContent = "暂无地图信息";
         output.info.textContent = String(error?.message || error);
       }
@@ -351,7 +360,6 @@ function createCommunityView(parent, services) {
     setBusy(true);
     message.textContent = verifyMaps.checked ? "正在查询成都校验清单并计算本机地图 SHA-256…" : "正在查询服务器清单、删除记录并比对本机地图…";
     message.dataset.state = "";
-    lists.replaceChildren();
     try {
       const plan = await PreviewServerMapSync(serverDownload.checked, verifyMaps.checked);
       if (!plan?.id) throw new Error("未获得有效的同步预览");
@@ -363,11 +371,26 @@ function createCommunityView(parent, services) {
       const unresolved = Array.isArray(plan.unresolved) ? plan.unresolved : [];
       const replacements = Array.isArray(plan.replacements) ? plan.replacements : [];
       const matched = plan.verify_map_contents ? "内容一致" : "已匹配";
-      const mode = plan.allowlist_enabled ? "服务器已启用同步白名单，仅补图并保留本机文件。" : "";
-      message.textContent = `${mode}${matched} ${plan.present || 0} 项，待下载 ${missing.length} 项（约 ${formatSyncBytes(plan.bytes)}），待替换 ${replacements.length} 项，待清理 ${cleanupItems.length} 项，需手动处理 ${unresolved.length} 项。`;
+      const counts = [
+        [matched, plan.present || 0],
+        ["待下载", missing.length],
+        ["待替换", replacements.length],
+        ["可清理", cleanupItems.length],
+        ["跳过或手动处理", unresolved.length],
+      ];
+      for (const [label, value] of counts) {
+        const count = element("div");
+        count.append(element("dt", "", label), element("dd", "", value));
+        totals.append(count);
+      }
+      const downloadSize = missing.length ? ` · 预计下载 ${formatSyncBytes(plan.bytes)}` : "";
+      message.textContent = plan.allowlist_enabled
+        ? `服务器已启用同步白名单，仅补图并保留本机文件${downloadSize}。`
+        : `预览完成${downloadSize}。`;
+      message.dataset.state = "success";
       showList(lists, "待下载", missing, (item) => `${item.title || item.id} · ${item.download_url ? "服务器下载" : "工坊下载"} · ${formatSyncBytes(item.size_bytes)}`);
       showList(lists, plan.verify_map_contents ? "内容不一致（下载前隔离）" : "网站地图旧版（下载前隔离）", replacements, (item) => `${item.name} · ${formatSyncBytes(item.size)}`);
-      showList(lists, "待清理（可恢复）", cleanupItems, (item) => `${item.name} · ${formatSyncBytes(item.size)}`);
+      showList(lists, "待清理（可恢复）", cleanupItems, (item) => `${item.title || "名称未知"} · ${item.name} · ${formatSyncBytes(item.size)}`);
       showList(lists, "已跳过或需手动处理", unresolved, (item) => `${item.title || item.id}${item.source_problem ? `：${item.source_problem}` : ""}`);
     } catch (error) { fail(error); }
     finally { setBusy(false); }
@@ -387,7 +410,7 @@ function createCommunityView(parent, services) {
     const oldCount = cleanupRequested && Array.isArray(currentPlan.cleanup) ? currentPlan.cleanup.length : 0;
     showConfirmModal(
       "确认同步服务器地图？",
-      `将提交 ${missing.length} 个下载任务，其中 ${websiteDownloads.length} 个从网站下载。先隔离 ${oldCount} 个服务器已删除的旧图，以及 ${replacements.length} 个待替换的本机文件，再开始下载。取消旧图清理也仍会隔离需要替换的网站地图旧版。下载失败不会自动还原，备份保留在 addons/disabled/server-sync-*，可自行恢复。若下载失败，请前往 ${COMMUNITY_MAP_WEBSITE} 手动下载。`,
+      `将提交 ${missing.length} 个下载任务，其中 ${websiteDownloads.length} 个从网站下载。先隔离 ${oldCount} 个旧图和 ${replacements.length} 个待替换文件。取消旧图清理也仍会隔离待替换文件。下载失败不会自动还原，可从同步回收站恢复，或到 ${COMMUNITY_MAP_WEBSITE} 手动下载。`,
       () => executeSync(id, cleanupRequested, true),
     );
   }
@@ -403,8 +426,9 @@ function createCommunityView(parent, services) {
     try {
       const result = await StartServerMapSync(id, cleanupRequested, confirmed);
       invalidatePlan();
-      const destination = result.quarantine_directory ? `；恢复目录：${result.quarantine_directory}` : "";
-      message.textContent = `已提交 ${result.queued || 0} 个下载任务，${result.already_queued || 0} 项已在队列；已隔离 ${result.quarantined || 0} 张地图${destination}。提交不等于下载完成，请在“查看下载任务”中检查结果。下载失败不会自动还原旧图，可到 ${COMMUNITY_MAP_WEBSITE} 手动下载。`;
+      const alreadyQueued = result.already_queued ? `，${result.already_queued} 项已在队列` : "";
+      const quarantined = result.quarantined ? `，已隔离 ${result.quarantined} 张地图` : "";
+      message.textContent = `已提交 ${result.queued || 0} 个下载任务${alreadyQueued}${quarantined}。请在「查看下载任务」确认结果。`;
       message.dataset.state = "success";
       if (Array.isArray(result.errors) && result.errors.length) {
         message.appendChild(document.createTextNode(` 问题：${result.errors.join("；")}`));
@@ -421,7 +445,6 @@ function createCommunityView(parent, services) {
     try {
       const count = await RestoreLastServerMapSync();
       invalidatePlan();
-      lists.replaceChildren();
       message.textContent = `已恢复 ${Number(count) || 0} 张地图。可重新预览同步，或返回 MOD 列表刷新。`;
       message.dataset.state = "success";
     } catch (error) { fail(error); }
@@ -450,7 +473,6 @@ function createCommunityView(parent, services) {
           try {
             const result = await ClearServerMapSyncTrash(trash.id);
             invalidatePlan();
-            lists.replaceChildren();
             const errors = Array.isArray(result.errors) ? result.errors : [];
             message.textContent = `已清理 ${result.files || 0} 个文件，释放约 ${formatSyncBytes(result.bytes)}。${skipped}${reasons}${errors.length ? ` 部分文件未清理：${errors.join("；")}` : ""}`;
             message.dataset.state = errors.length || trash.skipped ? "error" : "success";

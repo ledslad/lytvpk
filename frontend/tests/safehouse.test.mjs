@@ -63,9 +63,17 @@ async function fixture(t, initialRules = []) {
     saveConfig: async (patch) => Object.assign(state.config, patch),
     GetRootDirectory: async () => state.root,
     GetServerMapSyncProtectedFiles: async () => protectedFiles,
-    PreviewServerMapSyncProtection: async (value) => [{ value: /^\d+$|\.vpk$/i.test(value) ? value : value + ".vpk", matches: [] }],
-    SetServerMapSyncFileProtected: async (file, protectedFile) => {
+    PreviewServerMapSyncProtection: async (value) => state.protectionMatches || [{ value: /^\d+$|\.vpk$/i.test(value) ? value : value + ".vpk", matches: [] }],
+    GetServerMapSyncProtectionDetails: async () => state.protectionDetails,
+    LookupServerMapSyncProtectionWorkshop: async () => {
+      if (state.workshopDetail) return state.workshopDetail;
+      throw new Error("not found");
+    },
+    SetServerMapSyncProtectionRule: async (file, protectedFile, detail) => {
       protectedFiles = protectedFile ? [...protectedFiles, file] : protectedFiles.filter((item) => item !== file);
+      state.protectionDetails ??= {};
+      if (protectedFile) state.protectionDetails[file] = detail;
+      else delete state.protectionDetails[file];
       return protectedFiles;
     },
     GetCommunityServerStatuses: async () => {
@@ -78,7 +86,7 @@ async function fixture(t, initialRules = []) {
       return state.plan || ({
       id: "preview-1", server: state.config.mapSyncServer, directory: state.root, present: 2, bytes: 1024,
       missing: [{ id: "map", title: "Missing campaign", size_bytes: 1024 }],
-      cleanup: [{ name: "old.vpk", size: 512 }], unresolved: [],
+      cleanup: [{ name: "old.vpk", title: "Old campaign", size: 512 }], unresolved: [],
       });
     },
     StartServerMapSync: async (...args) => { state.started.push(args); return { queued: 1, quarantined: 0 }; },
@@ -100,18 +108,51 @@ test("local protection can be added and removed and invalidates a sync preview",
   const { parent, button, message } = await fixture(t);
   await button("预览变更").emit("click");
   await button("本机保护白名单").emit("click");
-  await button("添加保护").emit("click");
+  assert.ok(findAll(parent, (node) => node["aria-label"] === "搜索保护名单")[0].hidden);
   const filename = findAll(parent, (node) => node["aria-label"] === "工坊 ID 或 VPK 文件名")[0];
   filename.value = "private";
-  await filename.parent.parent.emit("submit", { preventDefault() {} });
-  assert.equal(button("同步地图").disabled, false);
-  await button("加入保护").emit("click");
+  await filename.emit("input");
+  assert.equal(button("添加保护").disabled, false);
+  await filename.parent.emit("submit", { preventDefault() {} });
+  assert.equal(filename.value, "");
   assert.equal(button("同步地图").disabled, true);
   assert.match(message.textContent, /重新预览/);
   const remove = findAll(parent, (node) => node["aria-label"] === "取消保护 private.vpk")[0];
   assert.ok(remove);
   await remove.emit("click");
   assert.match(parent.textContent, /暂未添加保护文件/);
+});
+
+test("numeric protection asks which rule to add if a same-name VPK exists", async (t) => {
+  const { parent, button, state, services } = await fixture(t);
+  state.protectionMatches = [
+    { value: "3843973219", matches: ["renamed.vpk"] },
+    { value: "3843973219.vpk", matches: ["3843973219.vpk"] },
+  ];
+  await button("本机保护白名单").emit("click");
+  const filename = findAll(parent, (node) => node.id === "safehouse-protection-identifier")[0];
+  filename.value = "3843973219";
+  await filename.emit("input");
+  await filename.parent.emit("submit", { preventDefault() {} });
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), []);
+  assert.ok(button("仍然保存"));
+  await button("按文件名").emit("click");
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), ["3843973219.vpk"]);
+});
+
+test("Workshop protection displays the lookup result and saves only on confirmation", async (t) => {
+  const { parent, button, state, services } = await fixture(t);
+  state.workshopDetail = { title: "Land of oblivion", filename: "campaign.vpk" };
+  await button("本机保护白名单").emit("click");
+  const filename = findAll(parent, (node) => node.id === "safehouse-protection-identifier")[0];
+  filename.value = "1844063615";
+  await filename.emit("input");
+  await filename.parent.emit("submit", { preventDefault() {} });
+  assert.match(parent.textContent, /Land of oblivion.*campaign\.vpk/);
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), []);
+  await button("确认保存").emit("click");
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), ["1844063615"]);
+  assert.deepEqual(state.protectionDetails["1844063615"], state.workshopDetail);
 });
 
 test("local protection search covers all pages and removal clamps the page", async (t) => {
@@ -151,13 +192,14 @@ test("safehouse requires a preview and keeps cleanup optional with folded detail
   const details = findAll(parent, (node) => node.tagName === "details");
   assert.equal(details.length, 2);
   assert.ok(details.every((node) => !node.open));
+  assert.match(details[1].textContent, /Old campaign · old\.vpk · 512 B/);
   const cleanup = findAll(parent, (node) => node.type === "checkbox")[0];
   cleanup.checked = false;
   await button("同步地图").emit("click");
   assert.equal(state.confirmation, null);
   assert.deepEqual(state.started, [["preview-1", false, false]]);
   assert.equal(button("同步地图").disabled, true);
-  assert.match(message.textContent, /提交不等于下载完成/);
+  assert.match(message.textContent, /已提交 1 个下载任务.*查看下载任务/);
 });
 
 test("sync confirmation captures cleanup choice and refuses a changed preview", async (t) => {
