@@ -211,6 +211,8 @@ export function ParseWorkshopID(arg1:string):Promise<string>;
 
 export function PreviewServerMapSync(arg1:boolean,arg2:boolean):Promise<app.ServerMapSyncPreview>;
 
+export function PreviewServerMapSyncProtection(arg1:string):Promise<Array<app.ServerMapSyncProtectionCandidate>>;
+
 export function PreviewServerMapSyncTrash():Promise<app.ServerMapSyncTrashPreview>;
 
 export function PreviewSnapshotRestore(arg1:string):Promise<app.SnapshotRestorePlan>;

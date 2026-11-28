@@ -20,7 +20,7 @@ import (
 
 const defaultMapSyncServer = "cd.fastbot.top"
 const publicMapsPath = "/api/public/maps"
-const mapSyncAllowlistQuery = "sync_mode=allowlist-v1"
+const mapSyncAllowlistQuery = "sync_mode=allowlist-v1&sync_protection=v1"
 const communityStatusURL = "https://l4d2.fastbot.top/api/v1/servers"
 
 type ServerSyncMap struct {
@@ -48,6 +48,7 @@ type serverSyncManifest struct {
 	Total            int                 `json:"total"`
 	NextOffset       *int                `json:"next_offset"`
 	AllowlistEnabled bool                `json:"allowlist_enabled"`
+	ProtectionRules  []string            `json:"protection_rules"`
 }
 type ServerSyncLocal struct {
 	Name       string `json:"name"`
@@ -132,6 +133,12 @@ func fetchSyncManifest(client *http.Client, base string) (serverSyncManifest, er
 	stamp, err := time.Parse(time.RFC3339Nano, current.GeneratedAt)
 	if err != nil || time.Since(stamp) > 5*time.Minute || time.Until(stamp) > time.Minute || !current.Complete || current.SnapshotID == "" || current.Maps == nil {
 		return current, errors.New("服务器地图快照过期或不完整，已停止清理")
+	}
+	for _, rule := range current.ProtectionRules {
+		normalized, err := normalizeSyncProtectionRule(rule)
+		if err != nil || normalized != rule {
+			return current, errors.New("服务器同步保护名单格式无效，请重新预览")
+		}
 	}
 	current.Items = []serverSyncDeleted{}
 	if current.AllowlistEnabled {
@@ -239,12 +246,20 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 	if verifyMapContents {
 		plan.localChecksums = make(map[string]string)
 	}
+	serverProtectedLocal := protectedSyncFilenames(local, manifest.ProtectionRules)
+	protectedLocal := protectedSyncFilenames(local, protected)
 	for _, remote := range manifest.Maps {
-		target := remote.ID + ".vpk"
+		serverFilename := remote.ID + ".vpk"
+		target := serverFilename
 		if remote.DownloadURL == "" && protocol.IsValidWorkshopID(remote.WorkshopID) && !serverDownloadOnly {
 			target = remote.WorkshopID + ".vpk"
 		}
-		if syncFileProtected(protected, target) || syncFileProtected(protected, remote.ID+".vpk") {
+		if syncTargetProtected(manifest.ProtectionRules, serverProtectedLocal, target, serverFilename, remote.WorkshopID) {
+			remote.SourceProblem = "服务器同步保护名单已跳过此文件"
+			plan.Unresolved = append(plan.Unresolved, remote)
+			continue
+		}
+		if syncTargetProtected(protected, protectedLocal, target, serverFilename, remote.WorkshopID) {
 			remote.SourceProblem = "本机保护白名单已跳过此文件"
 			plan.Unresolved = append(plan.Unresolved, remote)
 			continue
@@ -314,7 +329,8 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 	for _, file := range local {
 		// Resource parts often have no missions/chapter metadata. The explicit
 		// per-file deletion record, not VPK content classification, proves scope.
-		if !plan.AllowlistEnabled && !syncFileProtected(protected, file.Name) && syncFileRemoved(file, manifest) {
+		name := strings.ToLower(file.Name)
+		if !plan.AllowlistEnabled && !protectedLocal[name] && !serverProtectedLocal[name] && syncFileRemoved(file, manifest) {
 			plan.Cleanup = append(plan.Cleanup, file)
 		}
 	}

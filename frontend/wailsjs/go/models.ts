@@ -1034,6 +1034,20 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class ServerMapSyncProtectionCandidate {
+	    value: string;
+	    matches: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerMapSyncProtectionCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.value = source["value"];
+	        this.matches = source["matches"];
+	    }
+	}
 	export class ServerMapSyncResult {
 	    queued: number;
 	    already_queued: number;

@@ -124,7 +124,11 @@ func (a *App) commitDownloadFile(ctx context.Context, task *DownloadTask, tempor
 	if task.syncDownload {
 		syncFinalizeMu.Lock()
 		defer syncFinalizeMu.Unlock()
-		if syncFileProtected(a.GetServerMapSyncProtectedFiles(), task.Filename) {
+		workshopID := task.WorkshopID
+		if task.serverMap != nil {
+			workshopID = task.serverMap.WorkshopID
+		}
+		if syncFileProtected(a.GetServerMapSyncProtectedFiles(), task.Filename, workshopID) {
 			return fmt.Errorf("本机保护白名单已跳过 %s", task.Filename)
 		}
 		_, err := finalizeSyncDownload(task, temporaryPath)

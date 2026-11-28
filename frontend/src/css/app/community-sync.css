@@ -165,33 +165,128 @@ html.dark-mode .community-map-sync { box-shadow: 0 4px 20px #00000012; }
   .community-sync-checkbox { align-items: flex-start; }
 }
 .safehouse-sync-protection {
-  display: grid;
-  justify-items: start;
-  gap: 8px;
+  border-block: 1px solid var(--safehouse-border);
 }
 
-.safehouse-sync-protection > div {
-  width: 100%;
-}
-
-.safehouse-sync-protection .map-sync-source-row {
-  max-width: 480px;
-  margin-block: 8px;
-}
-
-.safehouse-sync-protection ul {
-  max-height: 240px;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.safehouse-sync-protection li {
+.safehouse-protection-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 4px;
+  background: transparent;
+  border: 0;
+  color: var(--text-primary);
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+.safehouse-protection-toggle::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-inline: 6px;
+  border-right: 1.5px solid var(--text-tertiary);
+  border-bottom: 1.5px solid var(--text-tertiary);
+  transform: rotate(45deg);
+}
+
+.safehouse-protection-toggle[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+}
+
+.safehouse-protection-body:not([hidden]),
+.safehouse-protection-form:not([hidden]),
+.safehouse-protection-matches:not(:empty) {
+  display: grid;
   gap: 12px;
-  padding-block: 4px;
+}
+
+.safehouse-protection-body {
+  padding-block: 4px 14px;
+}
+
+.safehouse-protection-form {
+  padding: 12px;
+  border: 1px solid var(--safehouse-border);
+  border-radius: 12px;
+  background: var(--safehouse-soft);
+}
+
+.safehouse-protection-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.safehouse-protection-toolbar .form-input {
+  min-width: 0;
+  width: 100%;
+}
+
+.safehouse-protection-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.safehouse-protection-list li,
+.safehouse-protection-match,
+.safehouse-protection-footer,
+.safehouse-protection-pagination:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.safehouse-protection-list li {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--safehouse-border);
+}
+
+.safehouse-protection-match {
+  padding-top: 8px;
+  border-top: 1px solid var(--safehouse-border);
+}
+
+.safehouse-protection-rule {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
   overflow-wrap: anywhere;
+}
+
+.safehouse-protection-rule span,
+.safehouse-protection-footer,
+.safehouse-protection-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.safehouse-protection-empty {
+  padding-block: 12px;
+}
+
+.safehouse-protection-feedback:empty {
+  display: none;
+}
+
+.safehouse-protection-feedback {
+  color: var(--danger, var(--text-primary));
+}
+
+.community-sync-view .safehouse-protection-remove,
+.community-sync-view .safehouse-protection-pagination .btn {
+  min-height: 30px;
+  padding: 4px 9px;
+}
+
+.safehouse-protection-pagination {
+  font-variant-numeric: tabular-nums;
 }

@@ -39,7 +39,7 @@ function findAll(node, predicate) {
   return [node, ...node.children.flatMap((child) => findAll(child, predicate))].filter(predicate);
 }
 
-async function fixture(t) {
+async function fixture(t, initialRules = []) {
   const doc = new Node();
   doc.createElement = (tag) => new Node(tag);
   doc.createElementNS = (_namespace, tag) => new Node(tag);
@@ -57,12 +57,13 @@ async function fixture(t) {
   const parent = new Node("div");
   page.append(parent);
   const state = { config: { mapSyncServer: "cd.fastbot.top" }, root: "D:/Game/addons", started: [], previewModes: [], connected: [], statusCalls: 0, cleared: [], confirmation: null };
-  let protectedFiles = [];
+  let protectedFiles = [...initialRules];
   const services = {
     getConfig: () => state.config,
     saveConfig: async (patch) => Object.assign(state.config, patch),
     GetRootDirectory: async () => state.root,
     GetServerMapSyncProtectedFiles: async () => protectedFiles,
+    PreviewServerMapSyncProtection: async (value) => [{ value: /^\d+$|\.vpk$/i.test(value) ? value : value + ".vpk", matches: [] }],
     SetServerMapSyncFileProtected: async (file, protectedFile) => {
       protectedFiles = protectedFile ? [...protectedFiles, file] : protectedFiles.filter((item) => item !== file);
       return protectedFiles;
@@ -99,15 +100,35 @@ test("local protection can be added and removed and invalidates a sync preview",
   const { parent, button, message } = await fixture(t);
   await button("预览变更").emit("click");
   await button("本机保护白名单").emit("click");
-  const filename = findAll(parent, (node) => node["aria-label"] === "要保护的 VPK 文件名")[0];
-  filename.value = "private.vpk";
-  await filename.parent.emit("submit", { preventDefault() {} });
+  await button("添加保护").emit("click");
+  const filename = findAll(parent, (node) => node["aria-label"] === "工坊 ID 或 VPK 文件名")[0];
+  filename.value = "private";
+  await filename.parent.parent.emit("submit", { preventDefault() {} });
+  assert.equal(button("同步地图").disabled, false);
+  await button("加入保护").emit("click");
   assert.equal(button("同步地图").disabled, true);
   assert.match(message.textContent, /重新预览/);
   const remove = findAll(parent, (node) => node["aria-label"] === "取消保护 private.vpk")[0];
   assert.ok(remove);
   await remove.emit("click");
   assert.match(parent.textContent, /暂未添加保护文件/);
+});
+
+test("local protection search covers all pages and removal clamps the page", async (t) => {
+  const rules = Array.from({ length: 16 }, (_, index) => `map-${String(index + 1).padStart(2, "0")}.vpk`);
+  const { parent, button } = await fixture(t, rules);
+  const rows = () => findAll(parent, (node) => node["aria-label"]?.startsWith("取消保护 "));
+  await button("本机保护白名单").emit("click");
+  assert.equal(rows().length, 15);
+  await button("下一页").emit("click");
+  assert.equal(rows()[0]["aria-label"], "取消保护 map-16.vpk");
+  await rows()[0].emit("click");
+  assert.equal(rows().length, 15);
+  const search = findAll(parent, (node) => node["aria-label"] === "搜索保护名单")[0];
+  search.value = "map-14";
+  await search.emit("input");
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0]["aria-label"], "取消保护 map-14.vpk");
 });
 
 test("server allowlist disables the existing cleanup choice", async (t) => {

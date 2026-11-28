@@ -414,6 +414,10 @@ export function PreviewServerMapSync(arg1, arg2) {
   return window['go']['app']['App']['PreviewServerMapSync'](arg1, arg2);
 }
 
+export function PreviewServerMapSyncProtection(arg1) {
+  return window['go']['app']['App']['PreviewServerMapSyncProtection'](arg1);
+}
+
 export function PreviewServerMapSyncTrash() {
   return window['go']['app']['App']['PreviewServerMapSyncTrash']();
 }

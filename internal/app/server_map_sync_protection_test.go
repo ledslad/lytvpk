@@ -43,7 +43,7 @@ func TestLocalSyncProtectionPersistsAndStopsQueuedDownload(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.json")
 	a := &App{configPath: configPath, mapSyncPlan: &serverMapSyncPlan{}}
-	files, err := a.SetServerMapSyncFileProtected("Personal.vpk", true)
+	files, err := a.SetServerMapSyncFileProtected("Personal", true)
 	if err != nil || !reflect.DeepEqual(files, []string{"Personal.vpk"}) || a.mapSyncPlan != nil {
 		t.Fatalf("set protection: %v %v", files, err)
 	}
@@ -76,6 +76,57 @@ func TestLocalSyncProtectionPersistsAndStopsQueuedDownload(t *testing.T) {
 	}
 }
 
+func TestWorkshopProtectionMatchesRenamedFileAndNumericFilenameCanBeChosen(t *testing.T) {
+	root := t.TempDir()
+	a := &App{rootDir: root, configPath: filepath.Join(root, "config.json")}
+	for name, id := range map[string]string{"renamed.vpk": "1234567890", "1234567890.vpk": "2345678901"} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte("map"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveWorkshopMeta(path, WorkshopFileDetails{PublishedFileId: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	options, err := a.PreviewServerMapSyncProtection("1234567890")
+	expected := []ServerMapSyncProtectionCandidate{
+		{Value: "1234567890", Matches: []string{"renamed.vpk"}},
+		{Value: "1234567890.vpk", Matches: []string{"1234567890.vpk"}},
+	}
+	if err != nil || !reflect.DeepEqual(options, expected) {
+		t.Fatalf("ambiguous protection preview: %+v %v", options, err)
+	}
+	if _, err := a.SetServerMapSyncFileProtected("001234567890", true); err != nil {
+		t.Fatal(err)
+	}
+	manifest := serverSyncManifest{
+		Maps: []ServerSyncMap{
+			{ID: "renamed", Size: 10, DownloadURL: "https://example.test/renamed.vpk", SHA256: "checksum"},
+			{ID: "fresh", WorkshopID: "1234567890", Size: 10},
+		},
+		Items: []serverSyncDeleted{{ID: "renamed", Status: "removed"}},
+	}
+	local, err := scanSyncLocal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := a.GetServerMapSyncProtectedFiles()
+	if !reflect.DeepEqual(protected, []string{"1234567890"}) {
+		t.Fatalf("expected normalized Workshop rule, got %v", protected)
+	}
+	for _, verify := range []bool{false, true} {
+		plan := buildSyncPlanWithProtection(defaultMapSyncServer, root, manifest, local, false, verify, protected)
+		if len(plan.Cleanup) != 0 || len(plan.Replacements) != 0 || len(plan.Missing) != 0 ||
+			len(plan.Unresolved) != 2 || plan.Unresolved[1].SourceProblem != "本机保护白名单已跳过此文件" {
+			t.Fatalf("verify=%v unsafe plan: %+v", verify, plan.ServerMapSyncPreview)
+		}
+	}
+	download := &DownloadTask{Filename: "fresh.vpk", syncDownload: true, serverMap: &manifest.Maps[1]}
+	if err := a.commitDownloadFile(context.Background(), download, "", ""); err == nil || err.Error() != "本机保护白名单已跳过 fresh.vpk" {
+		t.Fatalf("queued website download bypassed Workshop protection: %v", err)
+	}
+}
+
 func TestServerAllowlistManifestSkipsDeletionRequests(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != publicMapsPath || r.URL.RawQuery != mapSyncAllowlistQuery {
@@ -92,5 +143,38 @@ func TestServerAllowlistManifestSkipsDeletionRequests(t *testing.T) {
 	manifest, err := fetchSyncManifest(server.Client(), server.URL)
 	if err != nil || !manifest.AllowlistEnabled || len(manifest.Items) != 0 {
 		t.Fatalf("protected manifest = %+v, err = %v", manifest, err)
+	}
+}
+
+func TestServerProtectionCombinesWithPersonalRules(t *testing.T) {
+	manifest := serverSyncManifest{
+		ProtectionRules: []string{"1234567890", "shared.vpk"},
+		Maps: []ServerSyncMap{
+			{ID: "renamed", Size: 10, DownloadURL: "https://example.test/renamed.vpk", SHA256: "checksum"},
+			{ID: "shared", Size: 10, DownloadURL: "https://example.test/shared.vpk", SHA256: "checksum"},
+			{ID: "personal", Size: 10, DownloadURL: "https://example.test/personal.vpk", SHA256: "checksum"},
+			{ID: "fresh", Size: 10, DownloadURL: "https://example.test/fresh.vpk", SHA256: "checksum"},
+		},
+		Items: []serverSyncDeleted{
+			{ID: "renamed", Status: "removed"},
+			{ID: "archived", Status: "removed"},
+			{ID: "old", Status: "removed"},
+		},
+	}
+	local := []ServerSyncLocal{
+		{Name: "renamed.vpk", WorkshopID: "1234567890", Size: 1},
+		{Name: "archived.vpk", WorkshopID: "1234567890", Size: 1},
+		{Name: "old.vpk", Size: 1},
+	}
+	for _, verify := range []bool{false, true} {
+		plan := buildSyncPlanWithProtection(defaultMapSyncServer, t.TempDir(), manifest, local, verify, verify, []string{"personal.vpk"})
+		if len(plan.Cleanup) != 1 || plan.Cleanup[0].Name != "old.vpk" || len(plan.Replacements) != 0 ||
+			len(plan.Missing) != 1 || plan.Missing[0].ID != "fresh" || len(plan.Unresolved) != 3 {
+			t.Fatalf("protected plan verify=%v: %+v", verify, plan.ServerMapSyncPreview)
+		}
+		if plan.Unresolved[0].SourceProblem != "服务器同步保护名单已跳过此文件" ||
+			plan.Unresolved[2].SourceProblem != "本机保护白名单已跳过此文件" {
+			t.Fatalf("unexpected reasons: %+v", plan.Unresolved)
+		}
 	}
 }
