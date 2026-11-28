@@ -33,7 +33,7 @@ func TestWorkshopDownloadFilename(t *testing.T) {
 func TestReplaceExistingModRetainsWorkshopIDFilename(t *testing.T) {
 	for _, location := range []string{"root", "workshop", "disabled"} {
 		t.Run(location, func(t *testing.T) {
-			app, root, _ := newWorkshopMoveTestApp(t, false)
+			app, root, _ := newWorkshopMoveTestApp(t, true)
 			directory := root
 			if location != "root" {
 				directory = filepath.Join(root, location)
@@ -42,6 +42,7 @@ func TestReplaceExistingModRetainsWorkshopIDFilename(t *testing.T) {
 			addWorkshopMoveTestFile(t, app, oldPath, location)
 			cached, _ := app.vpkCache.Load(oldPath)
 			cached.(*VPKFileCache).File.WorkshopID = "123456"
+			cached.(*VPKFileCache).MetaWorkshopID = "123456"
 			newPath := filepath.Join(root, workshopDownloadFilename("123456", "new-readable-name.VPK"))
 			if err := os.WriteFile(newPath, []byte("new version"), 0600); err != nil {
 				t.Fatal(err)

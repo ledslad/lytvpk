@@ -1,7 +1,7 @@
 .safehouse-page .page-body {
   height: 100%;
   overflow-y: auto;
-  padding: clamp(14px, 2vw, 28px);
+  padding: clamp(12px, 1.5vw, 24px);
   container-type: inline-size;
 }
 .community-sync-view {
@@ -9,10 +9,11 @@
   --safehouse-soft: #f8f9fc;
   --safehouse-border: #e8eaf1;
   --safehouse-accent-text: var(--primary);
-  width: min(1120px, 100%);
-  margin: 0 auto;
+  width: 100%;
+  min-block-size: 100%;
   display: grid;
-  gap: 14px;
+  grid-template-rows: auto auto 1fr;
+  gap: 16px;
   color: var(--text-primary);
   font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   font-size: 14px;
@@ -35,8 +36,6 @@
 .community-sync-actions,
 .safehouse-sync-toolbar,
 .safehouse-sync-header,
-.safehouse-sync-utilities,
-.safehouse-sync-recycle,
 .map-sync-source-row { display: flex; align-items: center; gap: 10px; }
 .safehouse-page-header { justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
 .safehouse-brand { min-width: 0; }
@@ -96,20 +95,42 @@
 .community-server-info { color: var(--text-tertiary); font-size: 11px; overflow-wrap: anywhere; }
 .community-server-footer .btn { flex-shrink: 0; }
 .community-server-footer .safehouse-icon { width: 15px; height: 15px; }
-.community-map-sync { display: grid; gap: 12px; padding: 14px; }
+.community-map-sync { display: grid; grid-template-rows: auto 1fr; gap: 14px; padding: clamp(14px, 1.35vw, 22px); }
 .safehouse-sync-header { justify-content: space-between; flex-wrap: wrap; }
 .safehouse-section-mark { width: 32px; height: 32px; background: var(--primary-50); border-radius: 9px; }
 .safehouse-section-heading h3 { font-size: 17px; font-weight: 650; }
 .safehouse-sync-workspace {
   display: grid;
-  grid-template-columns: minmax(270px, 1fr) minmax(0, 1.65fr);
+  grid-template-columns: clamp(238px, 27%, 350px) minmax(0, 1fr);
   border: 1px solid var(--safehouse-border);
   border-radius: 12px;
 }
 .safehouse-sync-settings,
 .safehouse-sync-preview { display: grid; align-content: start; gap: 10px; min-width: 0; padding: 14px; }
 .safehouse-sync-preview { background: var(--safehouse-soft); border-inline-start: 1px solid var(--safehouse-border); border-radius: 0 11px 11px 0; }
-.safehouse-sync-preview h4 { font-size: 14px; font-weight: 650; }
+.safehouse-sync-settings h4 { font-size: 14px; font-weight: 650; }
+.safehouse-preview-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px;
+  background: var(--safehouse-surface);
+  border: 1px solid var(--safehouse-border);
+  border-radius: 10px;
+}
+.community-sync-view .safehouse-preview-tabs .btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+.community-sync-view .safehouse-preview-tabs .btn[aria-pressed="true"] {
+  color: var(--safehouse-accent-text);
+  background: var(--primary-50);
+  border-color: var(--primary-200);
+}
+.safehouse-preview-pane:not([hidden]) { display: grid; gap: 10px; }
+.safehouse-preview-tabs .safehouse-icon { width: 15px; height: 15px; }
 .safehouse-directory { align-items: flex-start; gap: 6px; color: var(--text-tertiary); }
 .safehouse-directory .safehouse-icon { width: 15px; height: 15px; margin-top: 2px; }
 .community-sync-directory { font-size: 12px; overflow-wrap: anywhere; }
@@ -118,7 +139,7 @@
 .community-sync-view .form-input { width: 100%; padding: 6px 10px; min-height: 34px; border: 1px solid var(--safehouse-border); border-radius: 8px; background: var(--safehouse-soft); color: var(--text-primary); font-size: 13px; box-shadow: none; }
 .community-sync-view .form-input:focus { border-color: var(--primary); background: var(--safehouse-surface); }
 .map-sync-source-row .btn { flex-shrink: 0; }
-.safehouse-sync-toolbar { justify-content: flex-end; }
+.safehouse-sync-toolbar { justify-content: flex-start; }
 .community-sync-view .safehouse-apply:not(:disabled) { color: #fff; border-color: var(--primary); background: var(--primary); }
 .community-sync-view .safehouse-apply:hover:not(:disabled) { background: var(--primary-dark); border-color: var(--primary-dark); }
 .community-sync-view .safehouse-sync-preview:has(.safehouse-apply:not(:disabled)) .safehouse-preview-button {
@@ -132,6 +153,13 @@
 .community-sync-checkbox input { width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--primary); }
 .community-sync-view .community-sync-message { font-size: 12px; line-height: 1.6; color: var(--text-secondary); overflow-wrap: anywhere; }
 .community-sync-view .community-sync-message[data-state="success"] { color: var(--success-dark, #059669); }
+.community-sync-view .community-sync-message:empty { display: none; }
+.community-sync-view .community-sync-message[data-state="pending"] {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--primary-50);
+  color: var(--safehouse-accent-text);
+}
 .community-sync-view .community-sync-message[data-state="error"],
 .community-server-state[data-state="error"] { color: var(--danger); }
 .safehouse-sync-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 6px; margin: 0; }
@@ -145,11 +173,16 @@
 .community-sync-list[open] summary { border-bottom: 1px solid var(--safehouse-border); }
 .community-sync-list ul { max-height: 200px; overflow: auto; padding: 8px 16px 8px 30px; margin: 0; }
 .community-sync-list li { margin: 5px 0; overflow-wrap: anywhere; }
-.safehouse-sync-utilities { justify-content: space-between; flex-wrap: wrap; color: var(--text-tertiary); font-size: 12px; }
-.safehouse-sync-recycle { flex-wrap: wrap; }
+.safehouse-trash-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.community-sync-view .safehouse-trash-search { flex: 1 1 180px; width: auto; }
+.safehouse-trash-summary { color: var(--text-secondary); font-size: 12px; }
+.safehouse-trash-list { display: grid; gap: 6px; max-height: clamp(240px, 54vh, 720px); overflow: auto; list-style: none; padding: 0; margin: 0; }
+.safehouse-trash-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--safehouse-border); border-radius: 8px; background: var(--safehouse-surface); }
+.safehouse-trash-skipped { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.safehouse-trash-skipped summary { cursor: pointer; }
 .community-sync-view .safehouse-secondary-actions .btn { border-color: transparent; background: transparent; box-shadow: none; color: var(--text-secondary); }
 .community-sync-view .safehouse-secondary-actions .btn:disabled { color: var(--text-muted); }
-.safehouse-map-link { color: var(--safehouse-accent-text); text-decoration: underline; text-underline-offset: 2px; }
+.safehouse-map-link { justify-self: start; color: var(--safehouse-accent-text); font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
 .map-sync-settings label { display: block; margin-bottom: 8px; font-size: 13px; }
 .map-sync-settings .community-sync-message { font-size: 12px; margin-top: 8px; }
 html.dark-mode .community-sync-view {
@@ -177,53 +210,13 @@ html.dark-mode .community-map-sync { box-shadow: 0 4px 20px #00000012; }
   .community-server-heading { flex-wrap: wrap; }
   .safehouse-sync-toolbar > .community-sync-actions { width: 100%; }
   .safehouse-sync-toolbar > .community-sync-actions > .btn { flex: 1; }
+  .community-sync-view .safehouse-preview-tabs .btn { padding-inline: 5px; }
+  .safehouse-preview-tabs .safehouse-icon { display: none; }
 }
-.safehouse-sync-protection {
-  padding-inline: 12px;
-  border: 1px solid var(--primary-200);
-  border-radius: 10px;
-  background: var(--primary-50);
-}
-
-.safehouse-protection-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 40px;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  color: var(--safehouse-accent-text);
-  font-size: 13px;
-  font-weight: 650;
-  text-align: left;
-  cursor: pointer;
-}
-
-.safehouse-protection-toggle::after {
-  content: "";
-  width: 7px;
-  height: 7px;
-  margin-inline: auto 4px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  flex: none;
-  transform: rotate(45deg);
-}
-
-.safehouse-protection-toggle[aria-expanded="true"]::after {
-  transform: rotate(225deg);
-}
-
-.safehouse-protection-body:not([hidden]),
+.safehouse-protection-body,
 .safehouse-protection-matches:not(:empty) {
   display: grid;
   gap: 12px;
-}
-
-.safehouse-protection-body {
-  padding-block: 4px 14px;
 }
 
 .safehouse-protection-help {

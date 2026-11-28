@@ -1,5 +1,16 @@
+import { escapeHtml } from "./utils.js";
+
 let workshopPreviewImages = [];
 let workshopPreviewIndex = 0;
+let previewExitAnimations = null;
+let previewWheelGesture = null;
+let localPreviewURL = null;
+
+const WHEEL_STEP_PX = 16;
+const WHEEL_REPEAT_DISTANCE_PX = 48;
+const WHEEL_IDLE_MS = 90;
+const WHEEL_NOTCH_GAP_MS = 50;
+const WHEEL_REPEAT_MS = 200;
 
 export function getWorkshopPreviewImages(detail) {
   let images = detail.previews || [];
@@ -21,7 +32,7 @@ function updateImageModalControls() {
   const prevBtn = document.getElementById("image-modal-prev");
   const nextBtn = document.getElementById("image-modal-next");
   const counter = document.getElementById("image-modal-counter");
-  const hasMultiple = workshopPreviewImages.length > 1;
+  const hasMultiple = !localPreviewURL && workshopPreviewImages.length > 1;
 
   prevBtn?.classList.toggle("hidden", !hasMultiple);
   nextBtn?.classList.toggle("hidden", !hasMultiple);
@@ -42,16 +53,91 @@ function setFullImageAt(index) {
   updateImageModalControls();
 }
 
-function closeFullImageModal() {
+function clearPreviewExitAnimations() {
+  previewExitAnimations?.forEach((animation) => animation.cancel());
+  previewExitAnimations = null;
+}
+
+function releaseLocalPreview() {
+  if (localPreviewURL) URL.revokeObjectURL(localPreviewURL);
+  localPreviewURL = null;
+}
+
+async function closeFullImageModal() {
   const modal = document.getElementById("image-preview-modal");
-  if (modal) {
-    modal.style.display = "none";
+  if (!modal || modal.style.display !== "flex" || previewExitAnimations) return;
+
+  const image = document.getElementById("full-image");
+  if (
+    image &&
+    modal.animate &&
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    // A quick close can interrupt the opening zoom before it reaches full size.
+    const { transform, opacity } = getComputedStyle(image);
+    const timing = { duration: 180, easing: "ease-in", fill: "both" };
+    const animations = [
+      image.animate(
+        [{ transform, opacity }, { transform: "scale(0.8)", opacity: 0 }],
+        timing
+      ),
+      modal.animate([{ opacity: 1 }, { opacity: 0 }], timing),
+    ];
+    previewExitAnimations = animations;
+    await Promise.allSettled(animations.map((animation) => animation.finished));
+    if (previewExitAnimations !== animations) return;
+    clearPreviewExitAnimations();
   }
+
+  modal.style.display = "none";
+  image?.removeAttribute("src");
+  releaseLocalPreview();
 }
 
 function changeFullImage(step) {
-  if (workshopPreviewImages.length <= 1) return;
+  if (previewExitAnimations || localPreviewURL || workshopPreviewImages.length <= 1) return;
   setFullImageAt(workshopPreviewIndex + step);
+}
+
+function handlePreviewWheel(event) {
+  const modal = event.currentTarget;
+  if (event.ctrlKey || modal.style.display !== "flex") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (previewExitAnimations || localPreviewURL || workshopPreviewImages.length <= 1) return;
+
+  const { deltaMode, deltaX, deltaY, timeStamp } = event;
+  if (!deltaY || Math.abs(deltaY) <= Math.abs(deltaX)) return;
+  let distance = Math.abs(deltaY);
+  if (deltaMode === WheelEvent.DOM_DELTA_LINE) distance *= WHEEL_STEP_PX;
+  if (deltaMode === WheelEvent.DOM_DELTA_PAGE) distance *= modal.clientHeight;
+
+  const direction = Math.sign(deltaY);
+  const gap = timeStamp - (previewWheelGesture?.lastEvent ?? -Infinity);
+  if (gap >= WHEEL_IDLE_MS || direction !== previewWheelGesture?.direction) {
+    previewWheelGesture = { direction, recent: [], distance: 0, lastTurn: -Infinity };
+  }
+  const gesture = previewWheelGesture;
+  gesture.lastEvent = timeStamp;
+
+  // Compare nearby samples so a fading tail stops and a new steady pace can resume.
+  const fading = gesture.recent.some((sample) => distance < sample);
+  gesture.recent.push(distance);
+  if (gesture.recent.length > 3) gesture.recent.shift();
+  const hasTurned = Number.isFinite(gesture.lastTurn);
+  if (hasTurned && fading) return;
+  const separateNotch = gap >= WHEEL_NOTCH_GAP_MS && distance >= WHEEL_STEP_PX;
+  const repeating = hasTurned && !separateNotch;
+  if (repeating && timeStamp - gesture.lastTurn < WHEEL_REPEAT_MS) return;
+
+  // Several rounded 1px events can linger at the end of a trackpad gesture.
+  gesture.distance += distance;
+  const threshold = repeating ? WHEEL_REPEAT_DISTANCE_PX : WHEEL_STEP_PX;
+  if (gesture.distance < threshold) return;
+
+  changeFullImage(direction);
+  gesture.distance = 0;
+  gesture.lastTurn = timeStamp;
 }
 
 function scrollThumbnailsAfterEdgeClick(element) {
@@ -99,12 +185,10 @@ window.switchPreview = function (url, element) {
   if (mainImg) {
     mainImg.src = url;
   }
-  document
-    .querySelectorAll(".thumbnail-item")
-    .forEach((el) => el.classList.remove("active"));
-  if (element) {
-    element.classList.add("active");
-  }
+  document.querySelectorAll(".thumbnail-item").forEach((el) => {
+    el.classList.toggle("active", el === element);
+    el.setAttribute("aria-pressed", String(el === element));
+  });
 
   const index = workshopPreviewImages.indexOf(url);
   if (index >= 0) {
@@ -117,6 +201,9 @@ window.switchPreview = function (url, element) {
 window.openFullImage = function (src) {
   const modal = document.getElementById("image-preview-modal");
   if (modal) {
+    clearPreviewExitAnimations();
+    releaseLocalPreview();
+    previewWheelGesture = null;
     if (!workshopPreviewImages.includes(src)) {
       workshopPreviewImages = [src].filter(Boolean);
     }
@@ -126,14 +213,30 @@ window.openFullImage = function (src) {
   }
 };
 
+window.openLocalFullImage = function (url) {
+  const modal = document.getElementById("image-preview-modal");
+  const image = document.getElementById("full-image");
+  if (!modal || !image) {
+    URL.revokeObjectURL(url);
+    return;
+  }
+  clearPreviewExitAnimations();
+  releaseLocalPreview();
+  localPreviewURL = url;
+  image.src = url;
+  updateImageModalControls();
+  modal.style.display = "flex";
+};
+
 document.addEventListener("DOMContentLoaded", () => {
   const modal = document.getElementById("image-preview-modal");
-  const span = document.getElementsByClassName("image-modal-close")[0];
+  const fullImage = document.getElementById("full-image");
+  const closeButton = modal?.querySelector(".image-modal-close");
   const prevBtn = document.getElementById("image-modal-prev");
   const nextBtn = document.getElementById("image-modal-next");
 
-  if (modal && span) {
-    span.onclick = closeFullImageModal;
+  if (modal && closeButton) {
+    modal.addEventListener("wheel", handlePreviewWheel, { passive: false });
 
     prevBtn?.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -145,15 +248,24 @@ document.addEventListener("DOMContentLoaded", () => {
       changeFullImage(1);
     });
 
-    document.addEventListener("keydown", (event) => {
-      if (modal.style.display !== "flex") return;
-      if (event.key === "Escape") closeFullImageModal();
-      if (event.key === "ArrowLeft") changeFullImage(-1);
-      if (event.key === "ArrowRight") changeFullImage(1);
-    });
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (modal.style.display !== "flex") return;
+        if (document.querySelector("dialog[open]")) return;
+        if (!["Escape", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") closeFullImageModal();
+        if (event.key === "ArrowLeft") changeFullImage(-1);
+        if (event.key === "ArrowRight") changeFullImage(1);
+      },
+      true
+    );
 
     modal.onclick = function (event) {
-      if (event.target === modal) {
+      event.stopPropagation();
+      if ([modal, fullImage, closeButton].includes(event.target)) {
         closeFullImageModal();
       }
     };
@@ -170,12 +282,13 @@ export function renderThumbnails(detail) {
         ${images
           .map(
             (img, index) => `
-            <div class="thumbnail-item skeleton-anim ${
+            <button type="button" class="thumbnail-item skeleton-anim ${
               index === 0 ? "active" : ""
-            }" onclick="window.switchPreview('${img}', this)">
-                <img src="${img}" loading="lazy" style="opacity: 0; transition: opacity 0.3s;"
+            }" aria-label="查看第 ${index + 1} 张预览图" aria-pressed="${index === 0}"
+               onclick="window.switchPreview(this.firstElementChild.getAttribute('src'), this)">
+                <img src="${escapeHtml(img)}" alt="" loading="lazy" style="opacity: 0; transition: opacity 0.3s;"
                 onload="this.style.opacity='1'; this.parentElement.classList.remove('skeleton-anim')">
-            </div>
+            </button>
         `
           )
           .join("")}

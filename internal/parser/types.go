@@ -18,7 +18,6 @@ type VPKFile struct {
 	Campaign      string                 `json:"campaign"`
 	Chapters      map[string]ChapterInfo `json:"chapters"` // key: 章节代码, value: 章节信息
 	Mode          string                 `json:"mode"`
-	PreviewImage  string                 `json:"previewImage"` // Base64编码的预览图
 	LastModified  string                 `json:"lastModified"`
 	// addoninfo.txt 相关信息
 	Title      string `json:"title"`      // addontitle (必有)
@@ -26,8 +25,8 @@ type VPKFile struct {
 	Version    string `json:"version"`    // addonversion (若有)
 	Desc       string `json:"desc"`       // addonDescription (若有)
 	AddonURL0  string `json:"addonURL0"`  // addonURL0 (若有)
-	WorkshopID string `json:"workshopId"` // 工坊ID (从meta文件读取)
-	HasUpdate  bool   `json:"hasUpdate"`   // 远端更新时间 > 下载时间且开启了更新检测
+	WorkshopID string `json:"workshopId"` // 工坊ID（meta、工坊文件名或 addonURL0）
+	HasUpdate  bool   `json:"hasUpdate"`  // 远端更新时间 > 下载时间且开启了更新检测
 }
 
 // Campaign 战役信息

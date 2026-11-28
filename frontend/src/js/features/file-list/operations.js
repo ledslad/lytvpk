@@ -5,10 +5,13 @@ import {
   updateLoadingMessage,
 } from "../state.js";
 import { showError, showNotification } from "../../core/toast.js";
+import { getWorkshopMetadataWarning, showWorkshopRequestError } from "../workshop/request-error.js";
 import { unpackVPKFromPath } from "../diagnostics/vpk-unpack.js";
 import { showConfirmModal } from "../modals/confirm.js";
 import { refreshFilesKeepFilter } from "./filters.js";
+import { renderFileList } from "./render.js";
 import {
+  SetServerMapSyncProtectionRule,
   ToggleVPKFile,
   MoveWorkshopFilesToAddons,
   DeleteVPKFile,
@@ -19,14 +22,30 @@ import {
 import { EventsOn } from "../../../../wailsjs/runtime/runtime";
 
 export async function toggleFile(filePath) {
+  const file = appState.vpkFiles.find((item) => item.path === filePath);
+  const label = file?.enabled ? "已禁用" : "已启用";
   try {
-    console.log("切换文件状态:", filePath);
     await ToggleVPKFile(filePath);
     await refreshFilesKeepFilter();
-    showNotification("文件状态已更新", "success");
+    showNotification(file ? `${label} ${file.title || file.name}` : "文件状态已更新", "success");
   } catch (error) {
     console.error("切换文件状态失败:", error);
     showError("操作失败: " + error);
+  }
+}
+
+export async function setFileSyncProtection(filePath, useWorkshopID, protect) {
+  const file = appState.allVpkFiles.find((item) => item.path === filePath);
+  if (!file) return;
+  const rule = useWorkshopID ? file.workshopId : file.name;
+  try {
+    const rules = await SetServerMapSyncProtectionRule(rule, protect, protect ? { title: file.title || file.name, filename: file.name } : {});
+    appState.syncProtectionRules = new Set(rules.map((value) => value.toLowerCase()));
+    renderFileList();
+    const message = protect ? "已加入同步保护" : "已移除保护规则";
+    showNotification(`${message} · ${file.title || file.name}`, "success");
+  } catch (error) {
+    showError(`更新同步保护失败：${String(error?.message || error)}`);
   }
 }
 
@@ -81,6 +100,15 @@ export async function moveWorkshopFilesToAddons(filePaths) {
       showNotification(`成功转移 ${successCount} 个文件${skippedText}${unsubscribeReminder}`, "success");
     } else {
       showNotification(`没有可转移的创意工坊文件，已跳过 ${skippedCount} 个`, "info");
+    }
+    const metadataWarning = getWorkshopMetadataWarning(items);
+    if (metadataWarning) {
+      showWorkshopRequestError({
+        title: `有 ${metadataWarning.count} 项工坊信息未能获取`,
+        error: metadataWarning.error,
+        fallback: "文件转移已结束，但部分工坊信息未能获取。",
+        retryHint: "转移结果已保留。可以在设置中切换线路，后续工坊查询将使用所选线路。",
+      });
     }
     return result;
   } catch (error) {

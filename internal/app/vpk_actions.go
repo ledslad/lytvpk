@@ -38,14 +38,6 @@ func validateWindowsRenamePath(path string, filename string) error {
 	return nil
 }
 
-func (a *App) GetVPKPreviewImage(filePath string) string {
-	if cached, ok := a.vpkCache.Load(filePath); ok {
-		cache := cached.(*VPKFileCache)
-		return cache.File.PreviewImage
-	}
-	return ""
-}
-
 // ToggleVPKFile 切换VPK文件的启用状态（智能缓存版本）
 // 注意：workshop文件不能直接启用/禁用，需要先转移到root目录
 func (a *App) ToggleVPKFile(filePath string) error {
@@ -256,6 +248,8 @@ func (a *App) SetVPKTags(filePath string, primaryTag string, secondaryTags []str
 
 // RenameVPKFile 重命名VPK文件
 func (a *App) RenameVPKFile(filePath string, newFilename string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	// 尝试保留自定义标签
 	oldName := filepath.Base(filePath)
 	pTag, sTags, _, oldHasTags := parser.ParseFilenameTags(oldName)

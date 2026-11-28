@@ -1,31 +1,30 @@
 import { appState } from "../state.js";
-import { formatFileSize, getLocationDisplayName } from "../../core/utils.js";
-import { showError } from "../../core/toast.js";
+import { createTextElement, formatFileSize, getLocationDisplayName } from "../../core/utils.js";
 import { GetVPKPreviewImage, ParseWorkshopID } from "../../../../wailsjs/go/app/App";
 import { handleProtocolWorkshop } from "../workshop/workshop-browser.js";
 
 let currentDetailFile = null;
+let detailOpener = null;
+let previewRequest = 0;
+let previewURL;
 
-export function showFileDetail(filePath) {
-  console.log("=== showFileDetail 开始执行 ===");
-  console.log("文件路径:", filePath);
-  console.log("appState.vpkFiles 长度:", appState.vpkFiles.length);
+function resetDetailPreview(image) {
+  previewRequest++;
+  image?.removeAttribute("src");
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = undefined;
+}
 
-  const file = appState.vpkFiles.find((f) => f.path === filePath);
-  if (!file) {
-    console.error("未找到文件:", filePath);
-    console.log("可用文件列表:", appState.vpkFiles.map((f) => f.path));
-    return;
-  }
-
-  console.log("找到文件:", file.name);
-  currentDetailFile = file;
+export function showFileDetail(filePath, opener = null) {
+  const file =
+    appState.vpkFiles.find((f) => f.path === filePath) ??
+    appState.allVpkFiles.find((f) => f.path === filePath);
+  if (!file) return false;
 
   const modal = document.getElementById("file-detail-modal");
-  if (!modal) {
-    console.error("模态框元素不存在!");
-    return;
-  }
+  if (!modal) return false;
+  currentDetailFile = file;
+  detailOpener = opener;
 
   document.getElementById("detail-file-name").textContent = file.name;
   document.getElementById("detail-name").textContent = file.name;
@@ -37,42 +36,41 @@ export function showFileDetail(filePath) {
   const previewSection = document.getElementById("preview-section");
   const previewImage = document.getElementById("detail-preview-image");
 
+  resetDetailPreview(previewImage);
+  const request = previewRequest;
   previewSection.classList.remove("hidden");
   previewImage.style.display = "none";
 
-  if (file.previewImage) {
-    previewImage.src = file.previewImage;
-    previewImage.style.display = "block";
-  } else {
-    GetVPKPreviewImage(file.path)
-      .then((imgData) => {
-        if (imgData) {
-          previewImage.src = imgData;
-          previewImage.style.display = "block";
-        } else {
-          previewSection.classList.add("hidden");
-        }
-      })
-      .catch((err) => {
-        console.error("加载预览图失败:", err);
+  GetVPKPreviewImage(file.path)
+    .then(async (data) => {
+      if (request !== previewRequest) return;
+      if (!data) {
         previewSection.classList.add("hidden");
-      });
-  }
+        return;
+      }
+      const blob = await (await fetch(data)).blob();
+      if (request !== previewRequest) return;
+      previewURL = URL.createObjectURL(blob);
+      previewImage.src = previewURL;
+      previewImage.style.display = "block";
+    })
+    .catch((err) => {
+      if (request !== previewRequest) return;
+      console.error("加载预览图失败:", err);
+      previewSection.classList.add("hidden");
+    });
 
   const tagsContainer = document.getElementById("detail-tags");
-  const primaryTagHtml = file.primaryTag
-    ? `<span class="tag primary-tag">${file.primaryTag}</span>`
-    : "";
-  tagsContainer.innerHTML = primaryTagHtml;
+  tagsContainer.replaceChildren();
+  if (file.primaryTag) {
+    tagsContainer.appendChild(createTextElement("span", "tag primary-tag", file.primaryTag));
+  }
 
   const detailTagsContainer = document.getElementById("detail-detail-tags");
-  const secondaryTagsHtml =
-    file.secondaryTags && file.secondaryTags.length > 0
-      ? file.secondaryTags
-          .map((tag) => `<span class="tag secondary-tag">${tag}</span>`)
-          .join("")
-      : "";
-  detailTagsContainer.innerHTML = secondaryTagsHtml;
+  detailTagsContainer.replaceChildren();
+  for (const tag of file.secondaryTags || []) {
+    detailTagsContainer.appendChild(createTextElement("span", "tag secondary-tag", tag));
+  }
 
   const vpkInfoSection = document.getElementById("vpk-info-section");
   document.getElementById("detail-vpk-title").textContent = file.title || "无标题";
@@ -117,7 +115,7 @@ export function showFileDetail(filePath) {
       }
     }
 
-    if (workshopId) {
+    if (currentDetailFile === file && workshopId) {
       urlItem.style.display = "grid";
       urlLink.textContent = `工坊 #${workshopId}`;
       urlLink.href = "javascript:void(0)";
@@ -137,32 +135,34 @@ export function showFileDetail(filePath) {
     campaignElement.textContent = file.campaign || "未知战役";
 
     const chaptersListElement = document.getElementById("detail-chapters-list");
-    if (file.chapters && Object.keys(file.chapters).length > 0) {
-      let chaptersHtml = "";
-      Object.entries(file.chapters).forEach(([chapterCode, chapterInfo]) => {
-        const chapterName = chapterInfo.title || chapterCode;
-        const modes = chapterInfo.modes || [];
-        chaptersHtml += `
-          <div class="chapter-item">
-            <div class="chapter-header">
-              <div class="chapter-name">${chapterName}</div>
-              <div class="chapter-code">${chapterCode}</div>
-            </div>
-            <div class="chapter-modes">${
-              modes.length > 0 ? modes.join(" | ") : "未知模式"
-            }</div>
-          </div>
-        `;
-      });
-      chaptersListElement.innerHTML = chaptersHtml;
-    } else {
-      chaptersListElement.innerHTML = '<div class="no-chapters">无章节信息</div>';
+    chaptersListElement.replaceChildren();
+    for (const [code, chapter] of Object.entries(file.chapters || {})) {
+      const item = document.createElement("div");
+      item.className = "chapter-item";
+      const header = document.createElement("div");
+      header.className = "chapter-header";
+      header.append(
+        createTextElement("div", "chapter-name", chapter.title || code),
+        createTextElement("div", "chapter-code", code)
+      );
+      const modes = chapter.modes?.length ? chapter.modes.join(" | ") : "未知模式";
+      item.append(header, createTextElement("div", "chapter-modes", modes));
+      chaptersListElement.appendChild(item);
+    }
+    if (!chaptersListElement.childElementCount) {
+      chaptersListElement.appendChild(createTextElement("div", "no-chapters", "无章节信息"));
     }
   } else {
     mapInfoSection.classList.add("hidden");
   }
 
   modal.classList.remove("hidden");
+  if (opener) {
+    document.getElementById("conflict-modal").inert = true;
+    modal.setAttribute("aria-modal", "true");
+    document.addEventListener("keydown", handleConflictDetailKeydown, true);
+    document.getElementById("close-modal-header-btn").focus({ preventScroll: true });
+  }
 
   setTimeout(() => {
     const modalContent = modal.querySelector(".modal-content");
@@ -170,11 +170,44 @@ export function showFileDetail(filePath) {
     if (modalContent) modalContent.scrollTop = 0;
     if (modalBody) modalBody.scrollTop = 0;
   }, 0);
+  return true;
+}
 
-  console.log("=== showFileDetail 执行完成 ===");
+function handleConflictDetailKeydown(event) {
+  if (event.key !== "Escape" && event.key !== "Tab") return;
+  const modal = document.getElementById("file-detail-modal");
+  // 退出确认等提示可能临时盖在详情上，此时由最上层处理按键。
+  const topElement = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+  if (!modal.contains(topElement)) return;
+
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) closeModal();
+    return;
+  }
+
+  const controls = Array.from(modal.querySelectorAll("button:enabled, a[href]"))
+    .filter((element) => element.getClientRects().length > 0);
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = document.activeElement;
+  if (!modal.contains(active) || active === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus({ preventScroll: true });
+  }
 }
 
 export function closeModal() {
-  document.getElementById("file-detail-modal").classList.add("hidden");
+  const modal = document.getElementById("file-detail-modal");
+  modal.classList.add("hidden");
   currentDetailFile = null;
+  resetDetailPreview(document.getElementById("detail-preview-image"));
+  if (detailOpener) {
+    document.removeEventListener("keydown", handleConflictDetailKeydown, true);
+    modal.removeAttribute("aria-modal");
+    document.getElementById("conflict-modal").inert = false;
+    detailOpener.focus({ preventScroll: true });
+    detailOpener = null;
+  }
 }

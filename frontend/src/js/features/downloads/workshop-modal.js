@@ -1,9 +1,20 @@
 import { switchAppPage } from "../../core/ui-shell.js";
+import { appendInstalledBadge } from "../workshop/installed.js";
 import { showError, showNotification, showInfo } from "../../core/toast.js";
 import { getConfig } from "../../core/config.js";
+import { getAPILineSnapshot, isCurrentAPILine, subscribeAPILineChange } from "../../core/api-line.js";
 import { escapeHtml } from "../../core/utils.js";
+import { createWorkshopRequestError } from "../workshop/request-error.js";
 import { refreshTaskList } from "./task-list.js";
 import { closeWorkshopHistory, recordWorkshopHistory } from "./workshop-history.js";
+import {
+  selectDownloadsTab,
+  captureDownloadOrigin,
+  beginDownloadSubmission,
+  notifyDownloadTaskCreated,
+  finishDownloadSubmission,
+  cancelDownloadFeedback,
+} from "./downloads-page.js";
 import {
   GetWorkshopDetailsGrouped,
   StartDownloadTask,
@@ -29,10 +40,28 @@ const IMAGE_PLACEHOLDER_SVG = `<svg class="icon-svg" viewBox="0 0 24 24" fill="n
 </svg>`;
 
 let currentWorkshopResult = null;
+let workshopParseSequence = 0;
+let parseButtonContent = null;
+let workshopParseErrorVisible = false;
+const parseInputBindings = new WeakSet();
+const submittingButtons = new WeakSet();
 const workshopCache = new Map();
 const CACHE_DURATION = 3600 * 1000;
 const LAST_PROTOCOL_DOWNLOAD_KEY = "lytvpk:lastProtocolDownloadResult";
 let lastProtocolDownloadResult = null;
+
+subscribeAPILineChange(() => {
+  invalidateWorkshopParse();
+  workshopCache.clear();
+  currentWorkshopResult = null;
+  const result = document.getElementById("workshop-result");
+  result?.replaceChildren();
+  result?.classList.add("hidden");
+  const downloadInput = document.getElementById("download-url");
+  if (downloadInput) downloadInput.placeholder = "解析后自动填充，或手动输入直链...";
+  const downloadButton = document.getElementById("download-workshop-btn");
+  if (downloadButton) updateDownloadButtonLabel();
+});
 
 function getCurrentGroups() {
   return Array.isArray(currentWorkshopResult?.groups)
@@ -132,6 +161,11 @@ export function getLastProtocolDownloadResult() {
 }
 
 function getCurrentDownloadUrls() {
+  const manualUrl = document.getElementById("download-url")?.value.trim();
+  if (manualUrl) {
+    return [manualUrl];
+  }
+
   const parsedUrls = getAllDownloadableItems()
     .map((details) => details.file_url.trim())
     .filter(Boolean);
@@ -140,12 +174,19 @@ function getCurrentDownloadUrls() {
     return parsedUrls;
   }
 
-  const manualUrl = document.getElementById("download-url")?.value.trim();
-  if (manualUrl) {
-    return [manualUrl];
-  }
-
   return [];
+}
+
+export function updateDownloadButtonLabel() {
+  const button = document.getElementById("download-workshop-btn");
+  if (!button) return;
+  let label = button.querySelector("span");
+  if (!label) {
+    label = document.createElement("span");
+    button.appendChild(label);
+  }
+  const manualUrl = document.getElementById("download-url")?.value.trim();
+  label.textContent = !manualUrl && getAllDownloadableItems().length > 0 ? "全部下载" : "下载";
 }
 
 async function copyTextToClipboard(text) {
@@ -196,8 +237,19 @@ export async function copyCurrentDownloadUrls() {
 
 export function openWorkshopModal() {
   switchAppPage("downloads");
+  selectDownloadsTab("parse");
   document.getElementById("workshop-url")?.focus();
   refreshTaskList();
+}
+
+export function openWorkshopParse(input, { autoParse = true } = {}) {
+  cancelDownloadFeedback();
+  invalidateWorkshopParse();
+  openWorkshopModal();
+  document.getElementById("workshop-url").value = String(input ?? "");
+  if (autoParse) {
+    return checkWorkshopUrl();
+  }
 }
 
 export function closeWorkshopModal() {
@@ -206,6 +258,7 @@ export function closeWorkshopModal() {
 }
 
 function resetWorkshopParseState() {
+  invalidateWorkshopParse();
   document.getElementById("workshop-url").value = "";
   document.getElementById("download-url").value = "";
   document.getElementById("download-url").placeholder = "解析后自动填充，或手动输入直链...";
@@ -221,9 +274,57 @@ function resetWorkshopParseState() {
   closeWorkshopHistory();
 }
 
+function restoreParseButton() {
+  const checkBtn = document.getElementById("check-workshop-btn");
+  if (!checkBtn) return;
+  checkBtn.disabled = false;
+  if (parseButtonContent) {
+    checkBtn.replaceChildren(...parseButtonContent);
+    parseButtonContent = null;
+  }
+}
+
+function clearWorkshopParseError() {
+  if (!workshopParseErrorVisible) return;
+  const result = document.getElementById("workshop-result");
+  result?.replaceChildren();
+  result?.classList.add("hidden");
+  workshopParseErrorVisible = false;
+}
+
+function bindWorkshopParseInput(input) {
+  if (parseInputBindings.has(input)) return;
+  parseInputBindings.add(input);
+  input.addEventListener("input", invalidateWorkshopParse);
+}
+
+function invalidateWorkshopParse() {
+  workshopParseSequence++;
+  clearWorkshopParseError();
+  restoreParseButton();
+}
+
+function getWorkshopInputError(error) {
+  const message = typeof error === "string" ? error : typeof error?.message === "string" ? error.message : "";
+  if (message.startsWith("工坊ID不能为空")) {
+    return "请输入创意工坊链接或工坊ID";
+  }
+  if (message.startsWith("工坊ID列表包含空项")) {
+    return "工坊ID列表包含空项，请检查后重新解析。";
+  }
+  if (message.startsWith("无效的工坊ID片段 ") || message === "invalid URL" ||
+      message === "could not find valid workshop ID in URL" || message === "请输入有效的工坊 ID") {
+    return "请输入有效的创意工坊链接或工坊ID。";
+  }
+  return "";
+}
+
 export async function checkWorkshopUrl() {
-  const url = document.getElementById("workshop-url").value.trim();
+  const input = document.getElementById("workshop-url");
+  bindWorkshopParseInput(input);
+  const url = input.value.trim();
   if (!url) {
+    invalidateWorkshopParse();
     showError("请输入创意工坊链接或工坊ID");
     return;
   }
@@ -232,46 +333,82 @@ export async function checkWorkshopUrl() {
   const result = document.getElementById("workshop-result");
   const downloadUrlInput = document.getElementById("download-url");
 
-  const originalBtnText = checkBtn.innerHTML;
+  cancelDownloadFeedback();
+  const line = getAPILineSnapshot();
+  const cacheKey = `${line.line}:${line.generation}:${url}`;
+  const requestSequence = ++workshopParseSequence;
+  const isCurrentRequest = () =>
+    isCurrentAPILine(line) && requestSequence === workshopParseSequence && input.value.trim() === url;
+  if (!parseButtonContent) {
+    parseButtonContent = [...checkBtn.childNodes];
+  }
   checkBtn.disabled = true;
-  checkBtn.innerHTML = '<span class="btn-spinner"></span> 解析中...';
+  const spinner = document.createElement("span");
+  spinner.className = "btn-spinner";
+  checkBtn.replaceChildren(spinner, document.createTextNode(" 解析中..."));
 
+  currentWorkshopResult = null;
+  clearWorkshopParseError();
   result.classList.add("hidden");
-  result.innerHTML = "";
+  result.replaceChildren();
   downloadUrlInput.value = "";
 
   try {
     let groupedResult;
 
-    if (workshopCache.has(url)) {
-      const cached = workshopCache.get(url);
+    if (workshopCache.has(cacheKey)) {
+      const cached = workshopCache.get(cacheKey);
       if (Date.now() - cached.timestamp < CACHE_DURATION) {
-        console.log("使用缓存的工坊解析结果");
         groupedResult = cached.data;
       } else {
-        workshopCache.delete(url);
+        workshopCache.delete(cacheKey);
       }
     }
 
     if (!groupedResult) {
       groupedResult = await GetWorkshopDetailsGrouped(url);
-      if (groupedResult?.groups?.length > 0) {
-        workshopCache.set(url, { timestamp: Date.now(), data: groupedResult });
+      if (isCurrentRequest() && groupedResult?.groups?.length > 0) {
+        workshopCache.set(cacheKey, { timestamp: Date.now(), data: groupedResult });
       }
     }
 
-    applyWorkshopGroups(groupedResult?.groups);
+    if (!isCurrentRequest()) return;
+    renderWorkshopGroups(groupedResult?.groups);
     recordWorkshopHistory(groupedResult?.groups);
   } catch (err) {
-    showError("解析失败: " + err);
+    if (isCurrentRequest()) {
+      const inputError = getWorkshopInputError(err);
+      if (inputError) {
+        showError(inputError);
+        return;
+      }
+      result.replaceChildren(createWorkshopRequestError({
+        title: "解析失败",
+        error: err,
+        fallback: "解析失败，请稍后重试。",
+        compact: true,
+        line: line.line,
+        retryLabel: "重新解析",
+        retryHint: "可以点击“解析”再次尝试，或在设置中切换线路后重试。",
+        onRetry: checkWorkshopUrl,
+      }));
+      result.classList.remove("hidden");
+      workshopParseErrorVisible = true;
+    }
   } finally {
-    checkBtn.disabled = false;
-    checkBtn.innerHTML = originalBtnText;
+    if (isCurrentAPILine(line) && requestSequence === workshopParseSequence) {
+      restoreParseButton();
+    }
   }
 }
 
 // 把解析结果渲染到结果区，供实时解析与历史记录快照共用
 export function applyWorkshopGroups(groups) {
+  invalidateWorkshopParse();
+  renderWorkshopGroups(groups);
+}
+
+function renderWorkshopGroups(groups) {
   const result = document.getElementById("workshop-result");
   const downloadUrlInput = document.getElementById("download-url");
   const downloadBtn = document.getElementById("download-workshop-btn");
@@ -421,6 +558,10 @@ function renderWorkshopGroup(group, groupIndex) {
   `;
 
   const body = groupDiv.querySelector(".workshop-group-body");
+  appendInstalledBadge(groupDiv.querySelector(".workshop-group-actions"), {
+    ...group.main,
+    publishedfileid: rootId,
+  });
   const collectionGroup = isCollectionGroup(group);
   let renderedCount = 0;
   getGroupItems(group).forEach((details, itemIndex) => {
@@ -492,6 +633,7 @@ function renderWorkshopItem(details, groupIndex, itemIndex, collectionGroup = fa
     </div>
   `;
 
+  appendInstalledBadge(itemDiv.querySelector(".workshop-item-heading"), details);
   bindPreviewLoading(itemDiv, previewUrl);
   return itemDiv;
 }
@@ -539,7 +681,7 @@ function bindWorkshopResultEvents(result) {
       const groupIndex = Number.parseInt(btn.dataset.groupIndex, 10);
       const group = getCurrentGroups()[groupIndex];
       const items = getGroupDownloadableItems(group);
-      await startDownloadItems(items, "已添加本组任务到下载队列");
+      await startDownloadItems(items, "已添加本组任务到下载队列", btn);
     });
   });
 
@@ -548,7 +690,7 @@ function bindWorkshopResultEvents(result) {
       const groupIndex = Number.parseInt(btn.dataset.groupIndex, 10);
       const itemIndex = Number.parseInt(btn.dataset.itemIndex, 10);
       const item = getGroupItems(getCurrentGroups()[groupIndex])[itemIndex];
-      await startDownloadItems([item], "已添加到下载队列");
+      await startDownloadItems([item], "已添加到下载队列", btn);
     });
   });
 
@@ -571,8 +713,9 @@ function bindWorkshopResultEvents(result) {
   });
 }
 
-async function startDownloadItemsWithReport(items, successMessage) {
-  const downloadableItems = items.filter(isDownloadableDetail);
+async function startDownloadItemsWithReport(items, successMessage, button) {
+  if (button && submittingButtons.has(button)) return { startedTasks: [], failedItems: [] };
+  const downloadableItems = items.filter(isDownloadableDetail).map((item) => ({ ...item }));
   if (downloadableItems.length === 0) {
     showError("没有可下载的文件");
     return { startedTasks: [], failedItems: [] };
@@ -580,80 +723,82 @@ async function startDownloadItemsWithReport(items, successMessage) {
 
   const config = getConfig();
   const useOptimizedIP = config.workshopPreferredIP || false;
+  const origin = captureDownloadOrigin(button);
+  const submission = beginDownloadSubmission(origin);
+  if (button) {
+    submittingButtons.add(button);
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  }
   const startedTasks = [];
   const failedItems = [];
+  let lastError;
 
-  for (const details of downloadableItems) {
-    try {
-      const taskId = await StartDownloadTask(details, useOptimizedIP);
-      startedTasks.push({
-        task_id: taskId,
-        ...compactDownloadItem(details),
-      });
-    } catch (err) {
-      console.error("Failed to start task for", details.title, err);
-      failedItems.push({
-        ...compactDownloadItem(details),
-        error: String(err),
-      });
+  try {
+    let waitingNoticeShown = false;
+    while (await IsSelectingIP()) {
+      if (!waitingNoticeShown) {
+        showNotification("正在优选最佳线路，完成后自动添加下载任务", "info");
+        waitingNoticeShown = true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
+
+    for (const details of downloadableItems) {
+      try {
+        const taskId = await StartDownloadTask(details, useOptimizedIP);
+        if (!taskId) throw new Error("未返回下载任务编号");
+        startedTasks.push({ task_id: taskId, ...compactDownloadItem(details) });
+        notifyDownloadTaskCreated(submission, taskId);
+      } catch (err) {
+        lastError = err;
+        failedItems.push({ ...compactDownloadItem(details), error: String(err) });
+        console.error("Failed to start task for", details.title, err);
+      }
+    }
+  } catch (err) {
+    lastError = err;
+  } finally {
+    if (button) {
+      submittingButtons.delete(button);
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+    finishDownloadSubmission(submission);
   }
 
-  if (startedTasks.length > 0) {
+  const successCount = startedTasks.length;
+  if (successCount > 0) {
     if (successMessage) {
-      showInfo(
-        downloadableItems.length === 1
+    const failedCount = downloadableItems.length - successCount;
+    showInfo(
+      failedCount > 0
+        ? `已添加 ${successCount} 个任务，${failedCount} 个任务添加失败`
+        : downloadableItems.length === 1
           ? successMessage
-          : `已添加 ${startedTasks.length} 个任务到下载队列`
-      );
+          : `已添加 ${successCount} 个任务到下载队列`
+    );
     }
     refreshTaskList();
   } else {
-    showError("添加任务失败");
+    showError(lastError ? "添加任务失败: " + lastError : "添加任务失败");
   }
 
   return { startedTasks, failedItems };
 }
 
-async function startDownloadItems(items, successMessage) {
-  const report = await startDownloadItemsWithReport(items, successMessage);
+async function startDownloadItems(items, successMessage, button) {
+  const report = await startDownloadItemsWithReport(items, successMessage, button);
   return report.startedTasks.length;
 }
 
-export async function downloadWorkshopFile() {
-  const isSelecting = await IsSelectingIP();
-  if (isSelecting) {
-    const btn = document.getElementById("download-workshop-btn");
-    const originalText = btn.innerHTML;
-    btn.disabled = true;
-    btn.innerHTML = `<span class="btn-spinner"></span> 正在优选线路...`;
-    showNotification("正在优选最佳线路，完成后自动开始下载", "info");
-
-    const checkInterval = setInterval(async () => {
-      const stillSelecting = await IsSelectingIP();
-      if (!stillSelecting) {
-        clearInterval(checkInterval);
-        btn.disabled = false;
-        btn.innerHTML = originalText;
-        downloadWorkshopFile();
-      }
-    }, 1000);
-
-    return;
-  }
-
-  const groupedItems = getAllDownloadableItems();
-  if (groupedItems.length > 0) {
-    const successCount = await startDownloadItems(groupedItems, "已添加到下载队列");
-    if (successCount > 0) {
-      resetWorkshopParseState();
-    }
-    return;
-  }
-
+export async function downloadWorkshopFile(event) {
+  const button = event?.currentTarget || document.getElementById("download-workshop-btn");
   const downloadUrl = document.getElementById("download-url").value.trim();
-  const config = getConfig();
-  const useOptimizedIP = config.workshopPreferredIP || false;
+  const groupedItems = getAllDownloadableItems();
+  if (!downloadUrl && groupedItems.length > 0) {
+    return startDownloadItems(groupedItems, "已添加到下载队列", button);
+  }
 
   if (!downloadUrl) {
     showError("请输入或解析下载链接");
@@ -684,14 +829,7 @@ export async function downloadWorkshopFile() {
     result: 1,
   };
 
-  try {
-    await StartDownloadTask(taskDetails, useOptimizedIP);
-    showInfo("已添加到后台下载队列");
-    resetWorkshopParseState();
-    refreshTaskList();
-  } catch (err) {
-    showError("添加任务失败: " + err);
-  }
+  return startDownloadItems([taskDetails], "已添加到后台下载队列", button);
 }
 
 function formatBytes(bytes, decimals = 2) {

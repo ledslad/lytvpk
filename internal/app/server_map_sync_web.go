@@ -130,11 +130,14 @@ func serverMapTaskID(remote ServerSyncMap) string {
 	return fmt.Sprintf("%s%x", serverMapTaskPrefix, sha256.Sum256([]byte(remote.DownloadURL+"\n"+remote.ID)))
 }
 
-func (a *App) hasQueuedServerMap(remote ServerSyncMap) bool {
+func (a *App) hasQueuedMapDownload(workshopID, rootDirectory string) bool {
 	taskManager.mu.RLock()
 	defer taskManager.mu.RUnlock()
 	for _, task := range taskManager.tasks {
-		if task.WorkshopID == serverMapTaskID(remote) && (task.workerActive || task.Status == "pending" || task.Status == "downloading" || task.Status == "selecting_ip") {
+		if task.WorkshopID != workshopID || !strings.EqualFold(filepath.Clean(task.rootDir), filepath.Clean(rootDirectory)) {
+			continue
+		}
+		if task.workerActive || task.Status == "pending" || task.Status == "paused" {
 			return true
 		}
 	}
@@ -172,7 +175,7 @@ func finalizeServerMapDownload(task *DownloadTask, temporaryPath string) (string
 	if err != nil {
 		return "", fmt.Errorf("下载内容不是可读取的 VPK：%w", err)
 	}
-	target := filepath.Join(task.rootDirectory, filename)
+	target := filepath.Join(task.rootDir, filename)
 	if _, err := os.Lstat(GetMetaFilePath(target)); !os.IsNotExist(err) {
 		return "", fmt.Errorf("目标存在身份文件，保留现有文件，请重新预览")
 	}

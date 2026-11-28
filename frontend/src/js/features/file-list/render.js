@@ -2,13 +2,15 @@ import { appState, toggleFileSelection } from "../state.js";
 import {
   formatFileSize,
   getLocationDisplayName,
-  getActionButton,
-  formatTags,
-  escapeHtml,
+  bindFileActionData,
+  createTextElement,
 } from "../../core/utils.js";
 import { showFileDetail } from "../modals/detail.js";
-import { GetVPKPreviewImage } from "../../../../wailsjs/go/app/App";
+import { GetVPKListThumbnail, GetVPKPreviewImage } from "../../../../wailsjs/go/app/App";
 import { getServers } from "../servers/servers.js";
+import { createThumbnailQueue } from "./thumbnail-queue.js";
+
+const listThumbnails = createThumbnailQueue();
 
 function hasPanelServers() {
   return getServers().some((s) => s.panelUrl && s.panelPasswordSet);
@@ -18,8 +20,8 @@ export function renderFileList() {
   const container = document.getElementById("file-list");
   const listHeader = document.querySelector(".file-list-header");
   const statusBar = document.querySelector(".status-bar");
-
-  container.innerHTML = "";
+  listThumbnails.setRoot(appState.showModPreviews ? container : undefined);
+  container.replaceChildren();
 
   if (appState.displayMode === "card") {
     container.classList.add("file-list-grid");
@@ -42,65 +44,127 @@ export function renderFileList() {
   }
 }
 
-export function createFileItem(file) {
-  const item = document.createElement("div");
-  item.className = "file-item";
-  item.dataset.path = file.path;
+export function updateFileActionButton(button, file) {
+  const move = file.location === "workshop";
+  const actionClass = move ? "move-btn" : `toggle-btn ${file.enabled ? "toggle-disable" : "toggle-enable"}`;
+  const label = move ? "转移" : file.enabled ? "禁用" : "启用";
+  const asset = move ? "package" : file.enabled ? "disableMod" : "enableMod";
+  button.className = `btn-small action-btn ${actionClass}`;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.dataset.filePath = file.path;
+  button.dataset.action = move ? "move" : "toggle";
+  button.querySelector(".btn-icon").replaceChildren(document.createRange().createContextualFragment(iconSvg(asset)));
+  const text = button.querySelector(".btn-text");
+  if (text) text.textContent = label;
+}
 
-  const checkbox = document.createElement("input");
-  checkbox.type = "checkbox";
-  checkbox.className = "file-checkbox";
-  checkbox.checked = appState.selectedFiles.has(file.path);
-  checkbox.addEventListener("change", function () {
-    toggleFileSelection(file.path, checkbox.checked);
-  });
+function appendFileTags(container, file, cardView) {
+  const badgeClass = cardView ? "card-badge" : "tag";
+  function appendBadge(className, text, title = text) {
+    const badge = createTextElement("span", `${badgeClass} ${className}`, text);
+    badge.title = title;
+    container.appendChild(badge);
+  }
 
-  const displayTitle = file.title || file.name;
+  if (file.primaryTag) {
+    appendBadge(cardView ? "tag-badge" : "primary-tag", file.primaryTag);
+  }
+  const tags = file.secondaryTags || [];
+  for (const tag of tags.slice(0, 2)) {
+    let className = cardView ? "secondary-tag-badge" : "secondary-tag";
+    if (cardView && tag.length > 16) className += " is-long";
+    appendBadge(className, tag);
+  }
+  if (tags.length > 2) {
+    appendBadge(cardView ? "more-tag-badge" : "more-tags", `+${tags.length - 2}`, tags.slice(2).join(", "));
+  }
+}
+
+export function createLocationBadge(location) {
+  const badge = document.createElement("span");
+  badge.className = `location-state-tag location-${location || "unknown"}`;
+  badge.append(
+    document.createRange().createContextualFragment(getLocationSvg(location)),
+    createTextElement("span", "", getLocationDisplayName(location))
+  );
+  return badge;
+}
+
+function isSyncProtected(file) {
+  const rules = appState.syncProtectionRules;
+  return rules?.has(file.name.toLowerCase()) || rules?.has(file.workshopId);
+}
+
+function syncProtectionActions(file) {
+  const rules = appState.syncProtectionRules;
+  const filenameProtected = rules?.has(file.name.toLowerCase());
+  const workshopProtected = rules?.has(file.workshopId);
+  const hasProtection = filenameProtected || workshopProtected;
+  const options = [
+    { type: "filename", label: "文件名", available: true, protected: filenameProtected },
+    { type: "workshop", label: "工坊 ID", available: /^\d+$/.test(file.workshopId || ""), protected: workshopProtected },
+  ];
+  return options.filter((option) => hasProtection ? option.protected : option.available).map((option) => {
+    const label = hasProtection ? "移除保护" : "加入同步保护";
+    const qualifier = hasProtection && !(filenameProtected && workshopProtected) ? "" : " · " + option.label;
+    return `
+      <button class="dropdown-item" data-file-path data-action="sync-protection"
+        data-protection-type="${option.type}" data-protect="${!hasProtection}">
+        <span class="btn-icon">${iconSvg("shield")}</span> ${label}${qualifier}
+      </button>`;
+  }).join("");
+}
+
+function syncProtectionBadge() {
+  const badge = document.createElement("span");
+  badge.className = "mod-protection-badge";
+  badge.title = "本机同步保护";
+  badge.setAttribute("role", "img");
+  badge.setAttribute("aria-label", badge.title);
+  badge.append(document.createRange().createContextualFragment(iconSvg("shield")));
+  return badge;
+}
+
+function getMoreActionsHtml(file) {
   const isHidden = file.name.startsWith("_");
   const hideBtnText = isHidden ? "取消隐藏" : "隐藏";
   const hideBtnIcon = isHidden ? iconSvg("eye") : iconSvg("eyeOff");
-  const locationBadgeClass = `location-${file.location || "unknown"}`;
-  const hasUpdate = file.hasUpdate;
 
-  const updateTagHtml = hasUpdate
-    ? `<span class="update-available-tag" data-workshop-id="${file.workshopId}" title="点击更新此Mod">待更新</span>`
-    : "";
-
-  // 列表模式：更新标签放在文件名后面
-
-  const moreActionsHtml = `
+  return `
     <div class="more-actions-dropdown">
-      <button class="btn-small action-btn more-btn" title="更多操作">
+      <button type="button" class="btn-small action-btn more-btn" title="更多操作" aria-label="更多操作">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
           <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
         </svg>
       </button>
       <div class="dropdown-content hidden">
-        <button class="dropdown-item detail-btn" data-file-path="${file.path}">
+        <button class="dropdown-item detail-btn" data-file-path>
           <span class="btn-icon">${iconSvg("info")}</span> 详情
         </button>
         ${file.workshopId ? `
-        <button class="dropdown-item workshop-btn" data-file-path="${file.path}" data-workshop-id="${file.workshopId}">
+        <button class="dropdown-item workshop-btn" data-file-path data-workshop-id>
           <span class="btn-icon">${iconSvg("external")}</span> 跳转工坊
         </button>
-        <button class="dropdown-item share-workshop-btn" data-file-path="${file.path}" data-action="share-workshop">
+        <button class="dropdown-item share-workshop-btn" data-file-path data-action="share-workshop">
           <span class="btn-icon">${iconSvg("share")}</span> 分享物品
         </button>
         ` : ""}
-        <button class="dropdown-item set-tags-btn" data-file-path="${file.path}" data-action="set-tags">
+        <button class="dropdown-item set-tags-btn" data-file-path data-action="set-tags">
           <span class="btn-icon">${iconSvg("tag")}</span> 设置标签
         </button>
+        ${syncProtectionActions(file)}
         ${hasPanelServers() ? `
-        <button class="dropdown-item upload-server-btn" data-file-path="${file.path}" data-action="upload-server">
+        <button class="dropdown-item upload-server-btn" data-file-path data-action="upload-server">
           <span class="btn-icon">${iconSvg("upload")}</span>
           <span class="menu-item-text">上传服务器</span>
           <span class="menu-item-arrow">${iconSvg("chevronRight")}</span>
         </button>
         ` : ""}
-        <button class="dropdown-item rename-btn" data-file-path="${file.path}" data-action="rename">
+        <button class="dropdown-item rename-btn" data-file-path data-action="rename">
           <span class="btn-icon">${iconSvg("edit")}</span> 重命名
         </button>
-        <button class="dropdown-item load-order-btn" data-file-path="${file.path}" data-action="load-order">
+        <button class="dropdown-item load-order-btn" data-file-path data-action="load-order">
           <span class="btn-icon">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="10" y1="6" x2="21" y2="6"></line>
@@ -112,48 +176,126 @@ export function createFileItem(file) {
             </svg>
           </span> 加载顺序
         </button>
-        <button class="dropdown-item unpack-btn" data-file-path="${file.path}" data-action="unpack">
+        <button class="dropdown-item unpack-btn" data-file-path data-action="unpack">
           <span class="btn-icon">${iconSvg("package")}</span> 解包
         </button>
-        <button class="dropdown-item open-location-btn" data-file-path="${file.path}" data-action="open-location">
+        <button class="dropdown-item open-location-btn" data-file-path data-action="open-location">
           <span class="btn-icon">${iconSvg("folderOpen")}</span> 打开位置
         </button>
-        <button class="dropdown-item hide-btn" data-file-path="${file.path}" data-action="hide">
+        <button class="dropdown-item hide-btn" data-file-path data-action="hide">
           <span class="btn-icon">${hideBtnIcon}</span> ${hideBtnText}
         </button>
         <div class="dropdown-divider"></div>
-        <button class="dropdown-item delete-btn" data-file-path="${file.path}" data-action="delete">
+        <button class="dropdown-item delete-btn" data-file-path data-action="delete">
           <span class="btn-icon">${iconSvg("trash")}</span> 删除
         </button>
       </div>
     </div>
   `;
+}
+
+export function createFileItem(file) {
+  const item = document.createElement("div");
+  item.className = file.location === "disabled" ? "file-item mod-row-disabled" : "file-item";
+  item.dataset.path = file.path;
+
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.className = "file-checkbox";
+  checkbox.checked = appState.selectedFiles.has(file.path);
+  checkbox.addEventListener("change", function () {
+    toggleFileSelection(file.path, checkbox.checked);
+  });
+
+  const displayTitle = file.title || file.name;
 
   item.innerHTML = `
     <div class="file-checkbox-container"></div>
-    <div class="file-name" title="${file.path}">
-      <div class="file-title">${displayTitle}</div>
-      <div class="file-filename">${file.name}${updateTagHtml}</div>
+    <div class="file-name">
+      <div class="file-name-copy">
+        <div class="file-title"></div>
+        <div class="file-filename"><span class="file-filename-text"></span></div>
+      </div>
     </div>
-    <div class="file-size">${formatFileSize(file.size)}</div>
-    <div class="file-location">
-      <span class="location-state-tag ${locationBadgeClass}">
-        ${getLocationSvg(file.location)}
-        <span>${getLocationDisplayName(file.location)}</span>
-      </span>
-    </div>
-    <div class="file-tags">${formatTags(file.primaryTag, file.secondaryTags)}</div>
+    <div class="file-size"></div>
+    <div class="file-location"></div>
+    <div class="file-tags"></div>
     <div class="file-actions">
-      <button class="btn-small action-btn detail-btn" data-file-path="${file.path}">
-        <span class="btn-icon">${iconSvg("info")}</span>
-        <span class="btn-text">详情</span>
+      <button type="button" class="btn-small action-btn detail-btn" data-file-path title="详情" aria-label="详情">
+        <span class="btn-icon">${iconSvg("inspectMod")}</span>
       </button>
-      ${getActionButton(file)}
-      ${moreActionsHtml}
+      <button type="button" data-primary-file-action><span class="btn-icon"></span></button>
+      ${getMoreActionsHtml(file)}
     </div>
   `;
 
   item.querySelector(".file-checkbox-container").appendChild(checkbox);
+  const fileName = item.querySelector(".file-name");
+  fileName.title = file.path;
+  if (appState.showModPreviews) {
+    const preview = document.createElement("span");
+    preview.className = "file-list-preview";
+    const placeholder = document.createElement("span");
+    placeholder.className = "file-list-preview-placeholder";
+    placeholder.append(document.createRange().createContextualFragment(iconSvg("image")));
+    const image = document.createElement("img");
+    image.alt = "";
+    image.decoding = "async";
+    image.className = "hidden";
+    const zoom = document.createElement("button");
+    zoom.type = "button";
+    zoom.className = "file-list-preview-zoom";
+    zoom.title = "放大预览图";
+    zoom.setAttribute("aria-label", `放大 ${displayTitle} 的预览图`);
+    zoom.hidden = true;
+    zoom.addEventListener("click", async () => {
+      zoom.disabled = true;
+      try {
+        const fullImage = await GetVPKPreviewImage(file.path);
+        if (!fullImage || !zoom.isConnected) return;
+        const blob = await (await fetch(fullImage)).blob();
+        if (zoom.isConnected) window.openLocalFullImage(URL.createObjectURL(blob));
+      } catch (error) {
+        console.warn("加载 MOD 大图失败:", error);
+      } finally {
+        zoom.disabled = false;
+      }
+    });
+    image.addEventListener("load", () => {
+      zoom.hidden = false;
+      placeholder.classList.add("hidden");
+    });
+    image.addEventListener("error", () => {
+      image.classList.add("hidden");
+      placeholder.classList.remove("hidden");
+      zoom.hidden = true;
+    });
+    placeholder.setAttribute("aria-hidden", "true");
+    zoom.append(image);
+    preview.append(placeholder, zoom);
+    fileName.prepend(preview);
+    observeThumbnail(preview, file, image, placeholder, () => { zoom.hidden = true; });
+  }
+  item.querySelector(".file-title").textContent = displayTitle;
+  item.querySelector(".file-filename-text").textContent = file.name;
+  if (isSyncProtected(file)) item.querySelector(".file-filename").prepend(syncProtectionBadge());
+  if (file.location === "disabled") {
+    item.querySelector(".file-filename").prepend(createTextElement("span", "mod-disabled-label", "已禁用"));
+  }
+  item.querySelector(".file-size").textContent = formatFileSize(file.size);
+  item.querySelector(".file-location").appendChild(createLocationBadge(file.location));
+  appendFileTags(item.querySelector(".file-tags"), file, false);
+  bindFileActionData(item, file);
+  updateFileActionButton(item.querySelector("[data-primary-file-action]"), file);
+  if (file.hasUpdate) {
+    const update = document.createElement("button");
+    update.type = "button";
+    update.className = "update-available-tag";
+    update.dataset.workshopId = file.workshopId;
+    update.title = "点击更新此Mod";
+    update.textContent = "待更新";
+    item.querySelector(".file-filename").prepend(update);
+  }
 
   item.addEventListener("click", function (e) {
     if (
@@ -201,13 +343,10 @@ export function createFileCard(file) {
   }
 
   const displayTitle = file.title || file.name;
-  const isHidden = file.name.startsWith("_");
-  const hideBtnText = isHidden ? "取消隐藏" : "隐藏";
-  const hideBtnIcon = isHidden ? iconSvg("eye") : iconSvg("eyeOff");
   const hasUpdate = file.hasUpdate;
 
   const updateBtnHtml = hasUpdate
-    ? `<button class="btn-small action-btn update-btn" data-workshop-id="${file.workshopId}" title="点击更新此Mod">
+    ? `<button class="btn-small action-btn update-btn" data-workshop-id title="点击更新此Mod">
         <span class="btn-icon">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -219,38 +358,10 @@ export function createFileCard(file) {
       </button>`
     : "";
 
-  let previewSrc = "";
-  let showPlaceholder = true;
-
-  if (file.previewImage) {
-    previewSrc = file.previewImage;
-    showPlaceholder = false;
-  }
-
-  let secondaryTagsHtml = "";
-  if (file.secondaryTags && file.secondaryTags.length > 0) {
-    const displayTags = file.secondaryTags.slice(0, 2);
-    const hasMore = file.secondaryTags.length > 2;
-
-    secondaryTagsHtml = displayTags
-      .map((tag) => {
-        const longTagClass = tag.length > 16 ? " is-long" : "";
-        return `<span class="card-badge secondary-tag-badge${longTagClass}" title="${escapeHtml(tag)}">${escapeHtml(tag)}</span>`;
-      })
-      .join("");
-
-    if (hasMore) {
-      secondaryTagsHtml += `<span class="card-badge more-tag-badge" title="${file.secondaryTags
-        .slice(2)
-        .map(escapeHtml)
-        .join(", ")}">+${file.secondaryTags.length - 2}</span>`;
-    }
-  }
-
   let actionBtn = "";
   if (file.location === "workshop") {
     actionBtn = `
-      <button class="btn-small action-btn move-btn" data-file-path="${file.path}" data-action="move" title="转移">
+      <button class="btn-small action-btn move-btn" data-file-path data-action="move" title="转移">
         <span class="btn-icon">${iconSvg("package")}</span>
         <span class="btn-text">转移</span>
       </button>
@@ -258,7 +369,7 @@ export function createFileCard(file) {
   } else {
     actionBtn = `
       <button class="btn-small action-btn toggle-btn ${file.enabled ? "toggle-disable" : "toggle-enable"}"
-              data-file-path="${file.path}" data-action="toggle"
+              data-file-path data-action="toggle"
               title="${file.enabled ? "点击禁用" : "点击启用"}">
         <span class="btn-icon">${iconSvg("power")}</span>
         <span class="btn-text">${file.enabled ? "禁用" : "启用"}</span>
@@ -266,100 +377,43 @@ export function createFileCard(file) {
     `;
   }
 
-  const moreActionsHtml = `
-    <div class="more-actions-dropdown">
-      <button class="btn-small action-btn more-btn" title="更多操作">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-          <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
-        </svg>
-      </button>
-      <div class="dropdown-content hidden">
-        <button class="dropdown-item detail-btn" data-file-path="${file.path}">
-          <span class="btn-icon">${iconSvg("info")}</span> 详情
-        </button>
-        ${file.workshopId ? `
-        <button class="dropdown-item workshop-btn" data-file-path="${file.path}" data-workshop-id="${file.workshopId}">
-          <span class="btn-icon">${iconSvg("external")}</span> 跳转工坊
-        </button>
-        <button class="dropdown-item share-workshop-btn" data-file-path="${file.path}" data-action="share-workshop">
-          <span class="btn-icon">${iconSvg("share")}</span> 分享物品
-        </button>
-        ` : ""}
-        <button class="dropdown-item set-tags-btn" data-file-path="${file.path}" data-action="set-tags">
-          <span class="btn-icon">${iconSvg("tag")}</span> 设置标签
-        </button>
-        ${hasPanelServers() ? `
-        <button class="dropdown-item upload-server-btn" data-file-path="${file.path}" data-action="upload-server">
-          <span class="btn-icon">${iconSvg("upload")}</span>
-          <span class="menu-item-text">上传服务器</span>
-          <span class="menu-item-arrow">${iconSvg("chevronRight")}</span>
-        </button>
-        ` : ""}
-        <button class="dropdown-item rename-btn" data-file-path="${file.path}" data-action="rename">
-          <span class="btn-icon">${iconSvg("edit")}</span> 重命名
-        </button>
-        <button class="dropdown-item load-order-btn" data-file-path="${file.path}" data-action="load-order">
-          <span class="btn-icon">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="10" y1="6" x2="21" y2="6"></line>
-              <line x1="10" y1="12" x2="21" y2="12"></line>
-              <line x1="10" y1="18" x2="21" y2="18"></line>
-              <path d="M4 6h1v4"></path>
-              <path d="M4 10h2"></path>
-              <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"></path>
-            </svg>
-          </span> 加载顺序
-        </button>
-        <button class="dropdown-item unpack-btn" data-file-path="${file.path}" data-action="unpack">
-          <span class="btn-icon">${iconSvg("package")}</span> 解包
-        </button>
-        <button class="dropdown-item open-location-btn" data-file-path="${file.path}" data-action="open-location">
-          <span class="btn-icon">${iconSvg("folderOpen")}</span> 打开位置
-        </button>
-        <button class="dropdown-item hide-btn" data-file-path="${file.path}" data-action="hide">
-          <span class="btn-icon">${hideBtnIcon}</span> ${hideBtnText}
-        </button>
-        <div class="dropdown-divider"></div>
-        <button class="dropdown-item delete-btn" data-file-path="${file.path}" data-action="delete">
-          <span class="btn-icon">${iconSvg("trash")}</span> 删除
-        </button>
-      </div>
-    </div>
-  `;
-
   card.innerHTML = `
     <div class="card-preview-container">
-      <div class="card-preview-placeholder ${showPlaceholder ? "" : "hidden"}">
+      <div class="card-preview-placeholder">
         <svg class="icon-svg placeholder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
           <circle cx="8.5" cy="8.5" r="1.5"></circle>
           <polyline points="21 15 16 10 5 21"></polyline>
         </svg>
       </div>
-      <img class="card-preview-img ${showPlaceholder ? "hidden" : ""}" src="${previewSrc}" alt="${displayTitle}" loading="lazy" />
+      <img class="card-preview-img hidden" alt="" decoding="async" />
       <div class="card-checkbox-container"></div>
       <div class="card-badges">
-        <span class="card-badge location-badge">${getLocationDisplayName(file.location)}</span>
-        ${
-          file.primaryTag
-            ? `<span class="card-badge tag-badge" title="${escapeHtml(file.primaryTag)}">${escapeHtml(file.primaryTag)}</span>`
-            : ""
-        }
-        ${secondaryTagsHtml}
+        <span class="card-badge location-badge"></span>
       </div>
     </div>
     <div class="card-content">
-      <div class="card-title" title="${displayTitle}">${displayTitle}</div>
-      <div class="card-filename" title="${file.name}">${file.name}</div>
+      <div class="card-title"></div>
+      <div class="card-filename"></div>
       <div class="card-actions">
         <div class="card-actions-left">
           ${actionBtn}
           ${updateBtnHtml}
         </div>
-        ${moreActionsHtml}
+        ${getMoreActionsHtml(file)}
       </div>
     </div>
   `;
+
+  const title = card.querySelector(".card-title");
+  title.textContent = displayTitle;
+  title.title = displayTitle;
+  const filename = card.querySelector(".card-filename");
+  filename.textContent = file.name;
+  filename.title = file.name;
+  card.querySelector(".location-badge").textContent = getLocationDisplayName(file.location);
+  appendFileTags(card.querySelector(".card-badges"), file, true);
+  bindFileActionData(card, file);
 
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
@@ -375,18 +429,12 @@ export function createFileCard(file) {
   });
 
   const img = card.querySelector(".card-preview-img");
+  img.alt = displayTitle;
   const placeholder = card.querySelector(".card-preview-placeholder");
 
-  if (!file.previewImage) {
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          loadCardPreview(file, img, placeholder);
-          observer.unobserve(entry.target);
-        }
-      });
-    });
-    observer.observe(card);
+  if (appState.showModPreviews) {
+    img.addEventListener("load", () => { placeholder.classList.add("hidden"); });
+    observeThumbnail(card, file, img, placeholder);
   }
 
   card.addEventListener("click", function (e) {
@@ -415,6 +463,11 @@ export function createFileCard(file) {
 
 export function iconSvg(name) {
   const icons = {
+    image: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>`,
+    shield: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM8 12l3 3 5-6"/></svg>`,
+    inspectMod: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><circle cx="10.4" cy="10.4" r="5.7"/><path d="m14.5 14.5 4.8 4.8M8.2 8.9h4.5M8.2 11.8h3.2"/></svg>`,
+    enableMod: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.7" y="3.7" width="16.6" height="16.6" rx="4" fill="currentColor"/><path d="m7.8 12 2.7 2.7 5.6-5.7" stroke="var(--mod-icon-cutout, white)" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    disableMod: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.7" y="3.7" width="16.6" height="16.6" rx="4" fill="currentColor"/><path d="M8 12h8" stroke="var(--mod-icon-cutout, white)" stroke-width="2.3" stroke-linecap="round"/></svg>`,
     search: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>`,
     info: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path></svg>`,
     external: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"></path></svg>`,
@@ -445,16 +498,29 @@ export function getLocationSvg(location) {
   return `<svg class="location-tag-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h7l2 2h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path><path d="M3 7V5a2 2 0 0 1 2-2h4l2 2h4"></path></svg>`;
 }
 
-export async function loadCardPreview(file, imgElement, placeholderElement) {
-  try {
-    const imgData = await GetVPKPreviewImage(file.path);
-    if (imgData) {
-      imgElement.src = imgData;
-      imgElement.classList.remove("hidden");
-      placeholderElement.classList.add("hidden");
-      file.previewImage = imgData;
+function observeThumbnail(target, file, image, placeholder, onRelease) {
+  let resourceURL;
+  listThumbnails.observe(target, async (visible) => {
+    try {
+      const source = await GetVPKListThumbnail(file.path);
+      if (!visible()) return false;
+      if (source) {
+        const blob = await (await fetch(source)).blob();
+        if (!visible()) return false;
+        resourceURL = URL.createObjectURL(blob);
+        image.src = resourceURL;
+        image.classList.remove("hidden");
+      }
+    } catch (error) {
+      console.warn("加载 MOD 缩略图失败:", error);
     }
-  } catch (err) {
-    console.warn("加载预览图失败:", file.name);
-  }
+    return true;
+  }, () => {
+    image.removeAttribute("src");
+    if (resourceURL) URL.revokeObjectURL(resourceURL);
+    resourceURL = undefined;
+    image.classList.add("hidden");
+    placeholder.classList.remove("hidden");
+    onRelease?.();
+  });
 }

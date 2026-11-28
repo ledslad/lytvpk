@@ -99,7 +99,7 @@ wails dev
 wails build
 
 # 发布构建（CI 自动执行）
-wails build -platform windows/amd64 -ldflags "-X main.AppVersion=<version>" -o "LytVPK MOD管理器.exe"
+wails build -platform windows/amd64 -ldflags "-X main.AppVersion=<version>" -o "LytVPK 求生工具箱.exe"
 
 # 运行测试（通过不代表完整集成验证）
 go test ./...
@@ -111,7 +111,7 @@ gofmt -w <file>
 ## 注意事项
 
 - `main.AppVersion` 默认 `"0.0.0"`，发布时通过 `-ldflags` 注入
-- 配置存储在 `%APPDATA%/LytVPK/config.json`，当前迁移版本 v5；新增 `mapSyncServer` 默认指向 `cd.fastbot.top`，在上游排序与 DNS 配置迁移基础上补齐默认值，保留已有设置。
+- 配置存储在 `%APPDATA%/LytVPK/config.json`，当前迁移版本 v6；`mapSyncServer` 默认指向 `cd.fastbot.top`，在上游排序与 DNS 配置迁移基础上补齐默认值，保留已有设置。
 - 创意工坊、图片代理、服务器查询依赖外部网络，受限环境可能无法验证
 - 单例通过 TCP 端口 `127.0.0.1:19527` 实现，支持 URL Protocol 深度链接 (`lytvpk://`)
 - 前端 `index.html` 1200+ 行、`servers.js` 971 行、`app-runtime.js` 906 行 — 大文件现状，修改时保持局部

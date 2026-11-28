@@ -1,4 +1,14 @@
 import { workshopDeps } from "./deps.js";
+import { appendInstalledBadge } from "./installed.js";
+import { getAPILineSnapshot, isCurrentAPILine, subscribeAPILineChange } from "../../core/api-line.js";
+import { createWorkshopRequestError } from "./request-error.js";
+import { appendWorkshopDetailId } from "./detail-id.js";
+import { getWorkshopDetailScrollTop, restoreWorkshopDetailScroll } from "./detail-scroll.js";
+import {
+  bindWorkshopDetailTranslation,
+  splitDescriptionParagraphs,
+  stripDescriptionFormattingTags,
+} from "./detail-translation.js";
 import {
   getWorkshopPreviewImages,
   renderThumbnails,
@@ -22,7 +32,15 @@ import {
   renderWorkshopLoading,
 } from "./utils.js";
 
-const descriptionTranslationCache = new Map();
+let detailRequestSequence = 0;
+let detailViewSequence = 0;
+
+subscribeAPILineChange(() => {
+  detailRequestSequence++;
+  const view = document.getElementById("browser-detail-view");
+  resetWorkshopDetailView(view);
+  view?.replaceChildren();
+});
 const TRANSLATE_ICON_SVG = `
   <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="m5 8 6 6"></path>
@@ -36,6 +54,7 @@ const TRANSLATE_ICON_SVG = `
 
 function showWorkshopDetailView(detailView, browserBody) {
   if (!detailView) return;
+  detailViewSequence++;
 
   browserBody?.classList.add("detail-open");
   detailView.classList.remove(
@@ -53,6 +72,8 @@ function showWorkshopDetailView(detailView, browserBody) {
 }
 
 function hideWorkshopDetailView(detailView, browserBody) {
+  detailRequestSequence++;
+  const viewSequence = ++detailViewSequence;
   if (!detailView || detailView.classList.contains("hidden")) {
     browserBody?.classList.remove("detail-open");
     return;
@@ -64,7 +85,7 @@ function hideWorkshopDetailView(detailView, browserBody) {
 
   let finished = false;
   const finish = () => {
-    if (finished) return;
+    if (finished || viewSequence !== detailViewSequence) return;
     finished = true;
     detailView.classList.add("hidden");
     detailView.classList.remove("workshop-detail-leave");
@@ -75,6 +96,8 @@ function hideWorkshopDetailView(detailView, browserBody) {
 }
 
 export function resetWorkshopDetailView(detailView) {
+  detailRequestSequence++;
+  detailViewSequence++;
   if (!detailView) return;
 
   detailView.classList.add("hidden");
@@ -308,6 +331,10 @@ function renderRequiredItems(detail) {
   });
 }
 
+function renderDetailTitle(detail) {
+  return `<div class="detail-title-text"><h1 class="detail-title-large">${escapeHtml(detail.title)}</h1></div>`;
+}
+
 function renderItemDetail(detail, parentDetail) {
   return `
     <div class="detail-container">
@@ -316,7 +343,7 @@ function renderItemDetail(detail, parentDetail) {
           <div class="detail-top-section">
               ${renderDetailPreview(detail)}
               <div class="detail-info-wrapper">
-                  <h1 class="detail-title-large">${escapeHtml(detail.title)}</h1>
+                  ${renderDetailTitle(detail)}
                   ${renderItemStats(detail)}
                   ${renderDetailTags(detail)}
                   ${renderDetailDownloadButton("下载并安装")}
@@ -339,7 +366,7 @@ function renderCollectionDetail(detail, parentDetail) {
               <div class="detail-info-wrapper">
                   <div class="detail-title-row">
                     <span class="detail-type-badge">合集</span>
-                    <h1 class="detail-title-large">${escapeHtml(detail.title)}</h1>
+                    ${renderDetailTitle(detail)}
                   </div>
                   ${renderCollectionStats(detail)}
                   ${renderDetailTags(detail, '<span class="tag-badge collection-detail-tag">合集</span>')}
@@ -355,15 +382,16 @@ function renderCollectionDetail(detail, parentDetail) {
 
 function renderDescriptionBox(detail, title) {
   const hasDescription = Boolean(String(detail.description || "").trim());
+  const canTranslate = hasDescription || Boolean(String(detail.title || "").trim());
   return `
     <div class="detail-description-box" data-description-box>
         <div class="detail-description-header">
           <h3>${escapeHtml(title)}</h3>
           ${
-            hasDescription
+            canTranslate
               ? `<button class="btn btn-outline btn-small detail-translate-btn" type="button" data-translate-description-btn>
                   ${TRANSLATE_ICON_SVG}
-                  <span>翻译描述</span>
+                  <span>翻译</span>
                 </button>`
               : ""
           }
@@ -392,18 +420,20 @@ function formatDescriptionParagraphs(text) {
     .join("");
 }
 
-function splitDescriptionParagraphs(text) {
-  return String(text || "")
-    .replace(/\r\n/g, "\n")
-    .split(/\n[ \t]*\n+/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+function returnToParentDetail(options) {
+  detailRequestSequence++;
+  renderWorkshopDetail(options.parentDetail, {
+    ...options.parentOptions,
+    scrollTop: options.parentScrollTop ?? 0,
+  });
 }
 
 function renderWorkshopDetail(detail, options = {}) {
   const detailView = document.getElementById("browser-detail-view");
   const browserBody = detailView.closest(".browser-body");
   const parentDetail = options.parentDetail || null;
+  const sequence = detailRequestSequence;
+  const isCurrentDetail = () => sequence === detailRequestSequence;
 
   setWorkshopPreviewImages(getWorkshopPreviewImages(detail));
   if (isInWatchLater(detail.publishedfileid)) {
@@ -418,13 +448,15 @@ function renderWorkshopDetail(detail, options = {}) {
   detailView.innerHTML = isWorkshopCollection(detail)
     ? renderCollectionDetail(detail, parentDetail)
     : renderItemDetail(detail, parentDetail);
-  bindDescriptionTranslation(detailView, detail);
+  appendInstalledBadge(detailView.querySelector(".detail-tags-row"), detail);
+  appendWorkshopDetailId(detailView, detail.publishedfileid, options.requestedWorkshopId, isCurrentDetail);
+  bindWorkshopDetailTranslation(detailView, detail, isCurrentDetail);
 
   document
     .getElementById("back-to-list-btn")
     .addEventListener("click", () => {
       if (parentDetail) {
-        renderWorkshopDetail(parentDetail);
+        returnToParentDetail(options);
         return;
       }
       hideWorkshopDetailView(detailView, browserBody);
@@ -469,14 +501,19 @@ function renderWorkshopDetail(detail, options = {}) {
     });
   }
 
+  const childItemsById = new Map(
+    [...(detail.child_items || []), ...(detail.required_items || [])]
+      .map((child) => [getWorkshopItemId(child), child]),
+  );
   detailView.querySelectorAll(".collection-child-card").forEach((card) => {
+    const childId = card.dataset.workshopId;
+    const item = childItemsById.get(childId);
+    appendInstalledBadge(card.querySelector(".collection-child-meta"), item || childId);
     const openChild = () => {
-      const childId = card.dataset.workshopId;
-      const child = (detail.child_items || []).find(
-        (item) => getWorkshopItemId(item) === childId
-      );
-      openWorkshopDetail(child || { publishedfileid: childId }, {
+      openWorkshopDetail(item || { publishedfileid: childId }, {
         parentDetail: detail,
+        parentOptions: options,
+        parentScrollTop: getWorkshopDetailScrollTop(detailView),
       });
     };
 
@@ -497,32 +534,47 @@ function renderWorkshopDetail(detail, options = {}) {
         startDownloadFromBrowser(button.dataset.workshopId);
       });
     });
+
+  restoreWorkshopDetailScroll(detailView, options.scrollTop, isCurrentDetail);
 }
 
 export async function openWorkshopDetail(item, options = {}) {
+  const line = getAPILineSnapshot();
+  const sequence = ++detailRequestSequence;
+  const requestedWorkshopId = item?.publishedfileid;
+  const isCurrentRequest = () => isCurrentAPILine(line) && sequence === detailRequestSequence;
   const detailView = document.getElementById("browser-detail-view");
+  if (!detailView) return;
   const browserBody = detailView.closest(".browser-body");
   showWorkshopDetailView(detailView, browserBody);
   detailView.innerHTML = `<div class="workshop-detail-loading">${renderWorkshopLoading("正在加载物品详情...")}</div>`;
 
   try {
     const detail = await workshopDeps.FetchWorkshopDetail(getWorkshopItemId(item));
-    renderWorkshopDetail(detail, options);
+    if (!isCurrentRequest()) return;
+    renderWorkshopDetail(detail, { ...options, requestedWorkshopId });
   } catch (err) {
-    detailView.innerHTML = `
-            <div class="loading-placeholder">
-                <p>加载详情失败: ${err}</p>
-                <button class="btn btn-primary" id="detail-error-back-btn">${options.parentDetail ? "返回合集" : "返回"}</button>
-            </div>`;
-    document
-      .getElementById("detail-error-back-btn")
-      ?.addEventListener("click", () => {
+    if (!isCurrentRequest()) return;
+    detailView.replaceChildren(createWorkshopRequestError({
+      title: "加载详情失败",
+      error: err,
+      fallback: "加载详情失败，请稍后重新查询。",
+      line: line.line,
+      retryLabel: "重新查询",
+      retryHint: "点击“重新查询”刷新详情，也可以在设置中手动切换线路后再试。",
+      onRetry: () => {
+        if (isCurrentRequest()) return openWorkshopDetail(item, options);
+      },
+      backLabel: options.parentDetail ? "返回合集" : "返回列表",
+      onBack: () => {
+        if (!isCurrentRequest()) return;
         if (options.parentDetail) {
-          renderWorkshopDetail(options.parentDetail);
+          returnToParentDetail(options);
           return;
         }
         hideWorkshopDetailView(detailView, browserBody);
-      });
+      },
+    }));
   }
 }
 
@@ -635,7 +687,7 @@ function formatDescription(text) {
     return `<ol type="a" class="bbcode-list">${listItems}</ol>`;
   });
 
-  html = html.replace(/\[\/?[a-zA-Z]+(?:=[^\]]*)?\]/g, "");
+  html = stripDescriptionFormattingTags(html);
   html = html.replace(/\n/g, "<br>");
   html = html.replace(/(<br>){3,}/g, "<br><br>");
   html = html.replace(/^(<br>)+|(<br>)+$/g, "");
@@ -643,185 +695,9 @@ function formatDescription(text) {
   return html;
 }
 
-function bindDescriptionTranslation(detailView, detail) {
-  const button = detailView.querySelector("[data-translate-description-btn]");
-  const paragraphElements = Array.from(
-    detailView.querySelectorAll("[data-description-paragraph-index]")
-  );
-  if (!button || paragraphElements.length === 0 || !detail.description) return;
-
-  button.addEventListener("click", async () => {
-    const rawDescription = detail.description || "";
-    const paragraphs = splitDescriptionParagraphs(rawDescription);
-    const segments = paragraphs
-      .map((paragraph, index) => ({
-        index,
-        text: descriptionToPlainText(paragraph),
-        resultEl: detailView.querySelector(
-          `[data-description-paragraph-translation="${index}"]`
-        ),
-      }))
-      .filter((segment) => segment.text && segment.resultEl);
-
-    if (segments.length === 0) {
-      workshopDeps.showNotification?.("没有可翻译的描述内容", "info");
-      return;
-    }
-
-    const provider = (await workshopDeps.GetWorkshopTranslateProvider?.()) || "microsoft";
-    setTranslateButtonLoading(button, true);
-    let translatedCount = 0;
-    let failedError = null;
-
-    try {
-      for (const segment of segments) {
-        const cacheKey = [
-          getWorkshopItemId(detail),
-          provider,
-          segment.text,
-        ].join("::");
-        const cached = descriptionTranslationCache.get(cacheKey);
-        if (cached) {
-          if (showParagraphTranslation(segment.resultEl, cached.text, segment.text)) {
-            translatedCount += 1;
-          }
-          continue;
-        }
-
-        setParagraphTranslationLoading(segment.resultEl);
-        try {
-          const result = await workshopDeps.TranslateWorkshopDescription(segment.text);
-          descriptionTranslationCache.set(cacheKey, result);
-          if (showParagraphTranslation(segment.resultEl, result.text, segment.text)) {
-            translatedCount += 1;
-          }
-        } catch (err) {
-          failedError = err;
-          showParagraphTranslationError(segment.resultEl);
-          break;
-        }
-      }
-
-      if (failedError) {
-        workshopDeps.showError?.("翻译失败: " + failedError);
-        return;
-      }
-      workshopDeps.showNotification?.(
-        translatedCount > 0 ? "描述翻译完成" : "描述内容已是中文",
-        translatedCount > 0 ? "success" : "info"
-      );
-    } finally {
-      setTranslateButtonLoading(button, false);
-    }
-  });
-}
-
-function setTranslateButtonLoading(button, loading) {
-  button.disabled = loading;
-  button.textContent = "";
-  if (loading) {
-    const spinner = document.createElement("span");
-    spinner.className = "btn-spinner";
-    button.appendChild(spinner);
-    const label = document.createElement("span");
-    label.textContent = "翻译中...";
-    button.appendChild(label);
-    return;
-  }
-  button.appendChild(createTranslateIconElement());
-  const label = document.createElement("span");
-  label.textContent = "翻译描述";
-  button.appendChild(label);
-}
-
-function createTranslateIconElement() {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "icon-svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2.2");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  ["m5 8 6 6", "m4 14 6-6 2-3", "M2 5h12", "M7 2h1", "m22 22-5-10-5 10", "M14 18h6"].forEach((d) => {
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", d);
-    svg.appendChild(path);
-  });
-  return svg;
-}
-
-function setParagraphTranslationLoading(resultEl) {
-  resultEl.textContent = "";
-  resultEl.classList.remove("hidden", "detail-translation-enter", "is-error");
-  resultEl.classList.add("is-loading");
-
-  const spinner = document.createElement("span");
-  spinner.className = "btn-spinner";
-  const label = document.createElement("span");
-  label.textContent = "翻译中...";
-  resultEl.appendChild(spinner);
-  resultEl.appendChild(label);
-}
-
-function showParagraphTranslation(resultEl, text, originalText) {
-  const translatedText = String(text || "").trim();
-  if (
-    !translatedText ||
-    normalizeTranslationComparable(translatedText) ===
-      normalizeTranslationComparable(originalText)
-  ) {
-    hideParagraphTranslation(resultEl);
-    return false;
-  }
-
-  resultEl.textContent = translatedText;
-  resultEl.classList.remove("hidden", "is-loading", "is-error", "detail-translation-enter");
-  void resultEl.offsetWidth;
-  resultEl.classList.add("detail-translation-enter");
-  return true;
-}
-
-function showParagraphTranslationError(resultEl) {
-  resultEl.textContent = "这一段翻译失败";
-  resultEl.classList.remove("hidden", "is-loading", "detail-translation-enter");
-  resultEl.classList.add("is-error");
-}
-
-function hideParagraphTranslation(resultEl) {
-  resultEl.textContent = "";
-  resultEl.classList.add("hidden");
-  resultEl.classList.remove("is-loading", "is-error", "detail-translation-enter");
-}
-
-function normalizeTranslationComparable(text) {
-  return String(text || "").replace(/\s+/g, " ").trim();
-}
-
-function descriptionToPlainText(text) {
-  return String(text || "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\[url=([^\]]+)\](.*?)\[\/url\]/gis, "$2 ($1)")
-    .replace(/\[url\](.*?)\[\/url\]/gis, "$1")
-    .replace(/\[img\](.*?)\[\/img\]/gis, "")
-    .replace(/\[code\](.*?)\[\/code\]/gis, "$1")
-    .replace(/\[quote\](.*?)\[\/quote\]/gis, "\n$1\n")
-    .replace(/\[\*\]/g, "\n- ")
-    .replace(/\[\/?(?:h1|h2|h3|b|u|i|strike|spoiler|hr|noparse|table|tr|td|th|list|olist|center|left|right|indent|size|color|font)(?:=[^\]]*)?\]/gi, "")
-    .replace(/\[\/?[a-zA-Z]+(?:=[^\]]*)?\]/g, "")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 function startDownloadFromBrowser(id) {
   document.getElementById("browser-modal").classList.add("hidden");
-  workshopDeps.switchAppPage("downloads");
-
-  const urlInput = document.getElementById("workshop-url");
-  urlInput.value = `https://steamcommunity.com/sharedfiles/filedetails/?id=${id}`;
-
-  const checkBtn = document.getElementById("check-workshop-btn");
-  if (checkBtn) checkBtn.click();
+  return workshopDeps.openWorkshopParse(
+    `https://steamcommunity.com/sharedfiles/filedetails/?id=${id}`
+  );
 }

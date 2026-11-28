@@ -55,9 +55,10 @@ function button(text, action, primary = false) {
   return node;
 }
 
-function showList(container, title, entries, describe) {
+function showList(container, title, entries, describe, open = false) {
   if (!entries.length) return;
   const group = element("details", "community-sync-list");
+  group.open = open;
   const summary = element("summary", "", `${title}（${entries.length}）`);
   const list = element("ul");
   for (const item of entries) list.appendChild(element("li", "", describe(item)));
@@ -77,7 +78,7 @@ function isVisible(view) {
 function createCommunityView(parent, services) {
   const {
     ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-    PreviewServerMapSync, StartServerMapSync, RestoreLastServerMapSync,
+    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashBatch, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
     getConfig, saveConfig, switchAppPage, BrowserOpenURL,
   } = services;
@@ -200,12 +201,13 @@ function createCommunityView(parent, services) {
     invalidateSourcePreview();
   });
   cleanupOptions.append(cleanupLabel, serverDownloadLabel, verifyLabel);
-  const message = element("p", "community-sync-message", "尚未预览");
+  const message = element("p", "community-sync-message", "先预览，再同步");
   message.setAttribute("role", "status");
   message.setAttribute("aria-live", "polite");
   const lists = element("div", "community-sync-lists");
   const totals = element("dl", "safehouse-sync-totals");
-  const protection = createSyncProtectionPanel(services, icon("shield"), () => {
+  const protection = createSyncProtectionPanel(services, (rules) => {
+    services.onProtectionChanged?.(rules);
     invalidatePlan();
     message.textContent = "本机保护白名单已更新，请重新预览。";
     message.dataset.state = "success";
@@ -219,24 +221,56 @@ function createCommunityView(parent, services) {
   const syncHeader = element("header", "safehouse-sync-header");
   syncHeader.append(syncHeading, downloads);
   const settingsPanel = element("div", "safehouse-sync-settings");
-  settingsPanel.append(sourceField, directoryRow, cleanupOptions);
+  settingsPanel.append(element("h4", "", "同步设置"), sourceField, directoryRow, cleanupOptions, downloadLink);
   const previewPanel = element("div", "safehouse-sync-preview");
-  previewPanel.append(element("h4", "", "同步预览"), message, totals, lists, toolbar);
+  const changes = element("section", "safehouse-preview-pane");
+  changes.append(toolbar, totals, lists);
+  const recycle = element("section", "safehouse-preview-pane");
+  const trashList = element("ul", "safehouse-trash-list");
+  const trashSummary = element("p", "safehouse-trash-summary");
+  const trashFilter = element("input", "form-input safehouse-trash-search");
+  trashFilter.type = "search";
+  trashFilter.placeholder = "搜索地图名称或文件名";
+  trashFilter.setAttribute("aria-label", "搜索回收站");
+  trashFilter.addEventListener("input", () => renderTrash());
+  const trashToolbar = element("div", "safehouse-trash-toolbar");
+  const refreshTrash = withIcon(button("刷新", () => loadTrash(true)), "refresh");
+  refreshTrash.setAttribute("aria-label", "刷新回收站");
+  const trashControls = element("div", "community-sync-actions");
+  trashControls.append(refreshTrash, secondaryActions);
+  trashToolbar.append(trashFilter, trashControls);
+  recycle.append(trashToolbar, trashSummary, trashList);
+  const tabs = element("nav", "safehouse-preview-tabs");
+  tabs.setAttribute("aria-label", "地图同步预览");
+  const tabEntries = [
+    [withIcon(button("变更预览", () => activateTab(0)), "sync"), changes],
+    [withIcon(button("本机保护白名单", () => activateTab(1)), "shield"), protection.panel],
+    [withIcon(button("回收站", () => activateTab(2)), "trash"), recycle],
+  ];
+  for (const [index, [tab, panel]] of tabEntries.entries()) {
+    panel.id = "safehouse-preview-" + index;
+    panel.hidden = index !== 0;
+    tab.setAttribute("aria-controls", panel.id);
+    tab.setAttribute("aria-pressed", String(index === 0));
+    tabs.append(tab);
+  }
+  previewPanel.append(tabs, message, changes, protection.panel, recycle);
   const workspace = element("div", "safehouse-sync-workspace");
   workspace.append(settingsPanel, previewPanel);
-  const utilities = element("div", "safehouse-sync-utilities");
-  const recycle = element("div", "safehouse-sync-recycle");
-  recycle.append(element("span", "", "同步回收站"), secondaryActions);
-  utilities.append(recycle, downloadLink);
-  sync.append(syncHeader, protection, workspace, utilities);
+  sync.append(syncHeader, workspace);
   view.appendChild(sync);
   parent.prepend(view);
 
   let currentPlan = null;
+  let currentTrash = null;
+  let trashRequest = 0;
+  let trashLoading = false;
+  let activeTab = 0;
   let busy = false;
   let statusBusy = false;
   let requestSequence = 0;
   let lastStatusAt = 0;
+  renderTrash();
 
   function sourceIsDirty() {
     return source.value.trim() !== (getConfig().mapSyncServer || "cd.fastbot.top");
@@ -245,14 +279,31 @@ function createCommunityView(parent, services) {
   function setBusy(value) {
     busy = value;
     preview.disabled = value || sourceIsDirty();
-    restore.disabled = value;
-    emptyTrash.disabled = value;
+    renderTrash();
     settings.disabled = value;
     source.disabled = value;
     cleanup.disabled = value || Boolean(currentPlan?.allowlist_enabled);
     serverDownload.disabled = value || verifyMaps.checked;
     verifyMaps.disabled = value;
-    apply.disabled = value || !currentPlan;
+    updateApplyButton();
+  }
+
+  function updateApplyButton() {
+    const changes = currentPlan?.missing?.length || currentPlan?.replacements?.length ||
+      (cleanup.checked && !currentPlan?.allowlist_enabled && currentPlan?.cleanup?.length);
+    apply.disabled = busy || !changes;
+  }
+  cleanup.addEventListener("change", updateApplyButton);
+
+  async function activateTab(index) {
+    activeTab = index;
+    for (const [i, [tab, panel]] of tabEntries.entries()) {
+      panel.hidden = i !== index;
+      tab.setAttribute("aria-pressed", String(i === index));
+    }
+    message.hidden = index === 1 && !busy;
+    if (index === 1) await protection.refresh();
+    if (index === 2) await loadTrash();
   }
 
   function invalidatePlan() {
@@ -303,6 +354,8 @@ function createCommunityView(parent, services) {
         directory.dataset.directory = root;
         directory.textContent = root ? `本机目录：${root}` : "本机目录：尚未选择 addons 目录";
         invalidatePlan();
+        currentTrash = null;
+        if (activeTab === 2) await loadTrash(true);
       }
     } catch (error) {
       directory.textContent = `本机目录读取失败：${String(error?.message || error)}`;
@@ -368,7 +421,7 @@ function createCommunityView(parent, services) {
       directory.textContent = `本机目录：${plan.directory}`;
       const missing = Array.isArray(plan.missing) ? plan.missing : [];
       const cleanupItems = Array.isArray(plan.cleanup) ? plan.cleanup : [];
-      const unresolved = Array.isArray(plan.unresolved) ? plan.unresolved : [];
+      const unresolved = [...(plan.unresolved ?? []), ...(plan.protected_cleanup ?? [])];
       const replacements = Array.isArray(plan.replacements) ? plan.replacements : [];
       const matched = plan.verify_map_contents ? "内容一致" : "已匹配";
       const counts = [
@@ -388,10 +441,13 @@ function createCommunityView(parent, services) {
         ? `服务器已启用同步白名单，仅补图并保留本机文件${downloadSize}。`
         : `预览完成${downloadSize}。`;
       message.dataset.state = "success";
-      showList(lists, "待下载", missing, (item) => `${item.title || item.id} · ${item.download_url ? "服务器下载" : "工坊下载"} · ${formatSyncBytes(item.size_bytes)}`);
+      showList(lists, "待下载", missing, (item) => `${item.title || item.id} · ${item.download_url ? "服务器下载" : "工坊下载"} · ${formatSyncBytes(item.size_bytes)}`, true);
       showList(lists, plan.verify_map_contents ? "内容不一致（下载前隔离）" : "网站地图旧版（下载前隔离）", replacements, (item) => `${item.name} · ${formatSyncBytes(item.size)}`);
       showList(lists, "待清理（可恢复）", cleanupItems, (item) => `${item.title || "名称未知"} · ${item.name} · ${formatSyncBytes(item.size)}`);
-      showList(lists, "已跳过或需手动处理", unresolved, (item) => `${item.title || item.id}${item.source_problem ? `：${item.source_problem}` : ""}`);
+      showList(lists, "已跳过或需手动处理", unresolved, (item) => {
+        const label = item.title && item.id ? `${item.title} · ${item.id}` : item.title || item.id;
+        return item.source_problem ? `${label} · ${item.source_problem}` : label;
+      });
     } catch (error) { fail(error); }
     finally { setBusy(false); }
   }
@@ -410,8 +466,14 @@ function createCommunityView(parent, services) {
     const oldCount = cleanupRequested && Array.isArray(currentPlan.cleanup) ? currentPlan.cleanup.length : 0;
     showConfirmModal(
       "确认同步服务器地图？",
-      `将提交 ${missing.length} 个下载任务，其中 ${websiteDownloads.length} 个从网站下载。先隔离 ${oldCount} 个旧图和 ${replacements.length} 个待替换文件。取消旧图清理也仍会隔离待替换文件。下载失败不会自动还原，可从同步回收站恢复，或到 ${COMMUNITY_MAP_WEBSITE} 手动下载。`,
-      () => executeSync(id, cleanupRequested, true),
+      [
+        `将提交 ${missing.length} 个下载任务，其中 ${websiteDownloads.length} 个从网站下载。`,
+        oldCount || replacements.length ? `先隔离 ${oldCount} 个旧图和 ${replacements.length} 个待替换文件。` : "",
+        replacements.length ? "取消旧图清理也仍会隔离待替换文件。" : "",
+        oldCount || replacements.length ? "下载失败不会自动还原，可从同步回收站恢复。" : "",
+        `手动下载地址 ${COMMUNITY_MAP_WEBSITE}`,
+      ].filter(Boolean).join(" "),
+      () => { void executeSync(id, cleanupRequested, true); },
     );
   }
 
@@ -422,10 +484,13 @@ function createCommunityView(parent, services) {
       return;
     }
     setBusy(true);
+    message.hidden = false;
+    message.dataset.state = "pending";
     message.textContent = "正在重新核对预览并提交下载任务…";
     try {
       const result = await StartServerMapSync(id, cleanupRequested, confirmed);
       invalidatePlan();
+      currentTrash = null;
       const alreadyQueued = result.already_queued ? `，${result.already_queued} 项已在队列` : "";
       const quarantined = result.quarantined ? `，已隔离 ${result.quarantined} 张地图` : "";
       message.textContent = `已提交 ${result.queued || 0} 个下载任务${alreadyQueued}${quarantined}。请在「查看下载任务」确认结果。`;
@@ -436,59 +501,132 @@ function createCommunityView(parent, services) {
     } catch (error) {
       invalidatePlan();
       fail(error);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+      if (activeTab === 2) await loadTrash(true, true);
+    }
   }
 
-  async function restoreSync() {
-    if (busy) return;
+  function renderTrash() {
+    const entries = currentTrash?.entries ?? [];
+    const query = trashFilter.value.trim().toLowerCase();
+    const filtered = entries.filter(({ title, name }) => title?.toLowerCase().includes(query) || name.toLowerCase().includes(query));
+    restore.disabled = busy || trashLoading || !entries.length;
+    emptyTrash.disabled = busy || trashLoading || !currentTrash?.batches;
+    refreshTrash.disabled = busy || trashLoading;
+    trashFilter.disabled = !entries.length;
+    trashList.replaceChildren();
+    if (trashLoading) {
+      trashSummary.textContent = "正在读取回收站…";
+      return;
+    }
+    if (!currentTrash) {
+      trashSummary.textContent = "暂无回收站预览";
+      return;
+    }
+    const skipped = currentTrash.skipped ? ` · 已保留 ${currentTrash.skipped} 个异常批次` : "";
+    trashSummary.textContent = currentTrash.batches
+      ? `${query ? `匹配 ${filtered.length} 条 · ` : ""}${currentTrash.maps || 0} 个 VPK · ${formatSyncBytes(currentTrash.bytes)}${skipped}`
+      : currentTrash.skipped ? `没有可安全清理的文件${skipped}` : "回收站为空";
+    if (currentTrash.skipped_reasons?.length) {
+      const reasons = element("details", "safehouse-trash-skipped");
+      reasons.append(element("summary", "", "查看异常批次"), element("p", "", currentTrash.skipped_reasons.join("；")));
+      trashList.append(element("li"));
+      trashList.children[0].append(reasons);
+    }
+    for (const item of filtered) {
+      const row = element("li", "safehouse-trash-row");
+      const copy = element("div", "safehouse-protection-rule");
+      const date = item.folder_date ? new Date(item.folder_date).toLocaleString() : item.batch;
+      const details = [item.title ? item.name : "", formatSyncBytes(item.size), date].filter(Boolean);
+      copy.append(element("strong", "", item.title || item.name), element("span", "", details.join(" · ")));
+      const restoreFile = button("恢复", () => restoreSync(item));
+      restoreFile.setAttribute("aria-label", `恢复 ${item.name}`);
+      restoreFile.disabled = busy;
+      row.append(copy, restoreFile);
+      trashList.append(row);
+    }
+  }
+
+  async function loadTrash(force = false, keepMessage = false) {
+    if (busy || (trashLoading && !force) || (currentTrash && !force)) return;
+    const request = ++trashRequest;
+    trashLoading = true;
+    renderTrash();
+    if (!keepMessage) {
+      message.textContent = "";
+      message.dataset.state = "";
+    }
+    try {
+      const snapshot = await PreviewServerMapSyncTrash();
+      if (request !== trashRequest) return;
+      if (!snapshot?.id) throw new Error("未获得有效的回收站预览");
+      currentTrash = snapshot;
+    } catch (error) {
+      if (request !== trashRequest) return;
+      currentTrash = null;
+      fail(error);
+    } finally {
+      if (request === trashRequest) {
+        trashLoading = false;
+        renderTrash();
+      }
+    }
+  }
+
+  async function restoreSync(item) {
+    const trash = currentTrash;
+    const batch = item?.batch || trash?.entries?.[0]?.batch;
+    if (busy || !trash?.id || !batch) return;
     setBusy(true);
     try {
-      const count = await RestoreLastServerMapSync();
+      const count = item
+        ? await RestoreServerMapSyncTrashEntry(trash.id, batch, item.name)
+        : await RestoreServerMapSyncTrashBatch(trash.id, batch);
       invalidatePlan();
-      message.textContent = `已恢复 ${Number(count) || 0} 张地图。可重新预览同步，或返回 MOD 列表刷新。`;
+      message.textContent = item ? `已恢复 ${item.name}` : `已恢复 ${Number(count) || 0} 张地图`;
       message.dataset.state = "success";
     } catch (error) { fail(error); }
-    finally { setBusy(false); }
+    finally {
+      currentTrash = null;
+      setBusy(false);
+      await loadTrash(true, true);
+    }
   }
 
-  async function clearTrash() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const trash = await PreviewServerMapSyncTrash();
-      if (!trash?.id) throw new Error("未获得有效的回收站预览");
-      const skipped = trash.skipped ? ` 已保留 ${trash.skipped} 个无法确认内容的目录。` : "";
-      const reasons = Array.isArray(trash.skipped_reasons) ? trash.skipped_reasons.join("；") : "";
-      if (!trash.batches) {
-        message.textContent = trash.skipped ? `没有可安全清理的文件。${skipped}${reasons}` : "地图同步回收站为空。";
-        message.dataset.state = trash.skipped ? "error" : "";
-        return;
-      }
-      showConfirmModal(
-        "清空地图同步回收站？",
-        `将永久删除 ${trash.maps || 0} 个地图 VPK 及关联文件（共 ${trash.files || 0} 个文件，约 ${formatSyncBytes(trash.bytes)}）。范围：${trash.directory}/disabled/server-sync-* 中有有效恢复记录的同步备份。清空后无法恢复，手动禁用的文件不受影响。${skipped}${reasons}`,
-        async () => {
-          if (busy) return false;
-          setBusy(true);
-          try {
-            const result = await ClearServerMapSyncTrash(trash.id);
-            invalidatePlan();
-            const errors = Array.isArray(result.errors) ? result.errors : [];
-            message.textContent = `已清理 ${result.files || 0} 个文件，释放约 ${formatSyncBytes(result.bytes)}。${skipped}${reasons}${errors.length ? ` 部分文件未清理：${errors.join("；")}` : ""}`;
-            message.dataset.state = errors.length || trash.skipped ? "error" : "success";
-          } catch (error) {
-            invalidatePlan();
-            fail(error);
-          } finally { setBusy(false); }
-        },
-      );
-    } catch (error) { fail(error); }
-    finally { setBusy(false); }
+  function clearTrash() {
+    const trash = currentTrash;
+    if (busy || !trash?.batches) return;
+    const skipped = trash.skipped ? ` 已保留 ${trash.skipped} 个无法确认内容的目录。` : "";
+    const reasons = trash.skipped_reasons?.join("；") || "";
+    showConfirmModal(
+      "清空地图同步回收站？",
+      `将永久删除 ${trash.maps || 0} 个地图 VPK 及关联文件（共 ${trash.files || 0} 个文件，约 ${formatSyncBytes(trash.bytes)}）。范围：${trash.directory}/disabled/server-sync-* 中有有效恢复记录的同步备份。清空后无法恢复，手动禁用的文件不受影响。${skipped}${reasons}`,
+      async () => {
+        if (busy) return false;
+        setBusy(true);
+        invalidatePlan();
+        try {
+          const result = await ClearServerMapSyncTrash(trash.id);
+          const errors = result.errors ?? [];
+          message.textContent = `已清理 ${result.files || 0} 个文件，释放约 ${formatSyncBytes(result.bytes)}。${skipped}${reasons}${errors.length ? ` 部分文件未清理：${errors.join("；")}` : ""}`;
+          message.dataset.state = errors.length || trash.skipped ? "error" : "success";
+        } catch (error) {
+          fail(error);
+        } finally {
+          currentTrash = null;
+          setBusy(false);
+          await loadTrash(true, true);
+        }
+      },
+    );
   }
 
   const pageChanged = (event) => {
     if (event.detail?.page !== "safehouse") return;
     updateContext();
+    if (activeTab === 1) void protection.refresh();
+    if (activeTab === 2) void loadTrash(true, true);
     if (Date.now() - lastStatusAt >= 30000) refreshStatuses();
   };
   document.addEventListener("app:page-change", pageChanged);

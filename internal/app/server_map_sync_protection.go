@@ -28,7 +28,9 @@ func (a *App) LookupServerMapSyncProtectionWorkshop(id string) (ServerMapSyncPro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	items, err := a.fetchWorkshopDetailsWithContext(ctx, "[\""+id+"\"]")
+	operation := a.captureAPIOperation()
+	operation.ctx = ctx
+	items, err := a.fetchWorkshopDetailsWithOperation(operation, "[\""+id+"\"]")
 	if err != nil {
 		return ServerMapSyncProtectionDetails{}, err
 	}

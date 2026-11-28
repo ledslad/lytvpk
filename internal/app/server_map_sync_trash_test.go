@@ -53,6 +53,58 @@ func TestSyncTrashDeletesOnlyRecordedSyncFiles(t *testing.T) {
 	}
 }
 
+func TestSyncTrashRestoresOnlySelectedMapAndItsSidecar(t *testing.T) {
+	root := t.TempDir()
+	var selected []ServerSyncLocal
+	for _, name := range []string{"first.vpk", "second.vpk"} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveWorkshopMeta(path, WorkshopFileDetails{Title: name + " title"}); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selected = append(selected, ServerSyncLocal{Name: name, Size: info.Size(), Modified: info.ModTime().UnixNano()})
+	}
+	dir, _, err := quarantineSyncMaps(root, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{rootDir: root}
+	preview, err := a.PreviewServerMapSyncTrash()
+	if err != nil || len(preview.Entries) != 2 || preview.Entries[1].Title != "second.vpk title" {
+		t.Fatalf("preview: %+v, %v", preview, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "second.vpk"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RestoreServerMapSyncTrashEntry(preview.ID, filepath.Base(dir), "second.vpk"); err == nil {
+		t.Fatal("restored over an existing VPK")
+	}
+	if err := os.Remove(filepath.Join(root, "second.vpk")); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := a.RestoreServerMapSyncTrashEntry(preview.ID, filepath.Base(dir), "second.vpk"); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	for _, path := range []string{filepath.Join(dir, "first.vpk"), filepath.Join(dir, "first.meta"), filepath.Join(root, "second.vpk"), filepath.Join(root, "second.meta")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(path, err)
+		}
+	}
+	if _, err := a.RestoreServerMapSyncTrashEntry(preview.ID, filepath.Base(dir), "first.vpk"); err == nil {
+		t.Fatal("accepted a stale recycle bin preview")
+	}
+	updated, err := a.PreviewServerMapSyncTrash()
+	if err != nil || len(updated.Entries) != 1 || updated.Entries[0].Name != "first.vpk" {
+		t.Fatalf("updated preview: %+v, %v", updated, err)
+	}
+}
+
 func TestSyncTrashRejectsChangesAndDirectorySwitch(t *testing.T) {
 	root := t.TempDir()
 	dir := makeSyncTrashFixture(t, root)

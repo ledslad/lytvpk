@@ -154,6 +154,8 @@ func uniqueWorkshopTransferPaths(filePaths []string) []string {
 }
 
 func (a *App) isWorkshopTransferCandidate(filePath string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if cached, ok := a.vpkCache.Load(filePath); ok {
 		return cached.(*VPKFileCache).File.Location == "workshop"
 	}
@@ -195,6 +197,7 @@ func (a *App) moveWorkshopVPKToAddons(filePath string) (WorkshopTransferItemResu
 	cache.File.Path = newPath
 	cache.File.Location = "root"
 	cache.File.Enabled = true
+	cache.File.WorkshopID = resolveLocalWorkshopID(a.rootDir, newPath, cache.MetaWorkshopID, cache.File.AddonURL0)
 	a.vpkCache.Delete(filePath)
 	a.vpkCache.Store(newPath, cache)
 	log.Printf("文件已转移: %s -> %s", filePath, newPath)
@@ -234,6 +237,7 @@ func (a *App) processWorkshopTransferMeta(result *WorkshopTransferResult, tasks 
 	var wg sync.WaitGroup
 	var resultMu sync.Mutex
 	limit := make(chan struct{}, workshopMetaFetchConcurrency)
+	operation := a.captureAPIOperation()
 
 	run := func(task workshopMetaTransferTask) {
 		defer wg.Done()
@@ -253,7 +257,7 @@ func (a *App) processWorkshopTransferMeta(result *WorkshopTransferResult, tasks 
 			warning = fmt.Sprintf("无法从文件名识别有效工坊 ID: %s", name)
 		} else {
 			// meta 只用到主图与文本字段，不需要多图预览，走默认轻量模式
-			detail, err := a.fetchWorkshopDetailRaw(task.workshopID, true, false)
+			detail, err := a.fetchWorkshopDetailRawWithOperation(operation, task.workshopID, true, false)
 			if err != nil {
 				warning = fmt.Sprintf("获取工坊信息失败 %s: %v", task.workshopID, err)
 			} else {
@@ -317,8 +321,10 @@ func (a *App) applyWorkshopMetaToCache(filePath string, meta WorkshopMeta) {
 		cache.File.Desc = meta.Description
 	}
 	cache.File.WorkshopID = meta.WorkshopID
+	cache.MetaWorkshopID = meta.WorkshopID
 	if metaInfo != nil {
 		cache.MetaModTime = metaInfo.ModTime()
+		cache.MetaSize = metaInfo.Size()
 	}
 	a.vpkCache.Store(filePath, cache)
 }

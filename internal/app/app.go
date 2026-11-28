@@ -50,12 +50,14 @@ type ErrorInfo struct {
 
 // VPKFileCache 缓存的VPK文件信息
 type VPKFileCache struct {
-	File         VPKFile
-	ModTime      time.Time
-	Size         int64
-	ImageModTime time.Time // 外部图片修改时间
-	MetaModTime  time.Time // meta文件修改时间
-	CachedAt     time.Time
+	File           VPKFile
+	ModTime        time.Time
+	Size           int64
+	ImageModTime   time.Time // 外部图片修改时间
+	MetaModTime    time.Time // meta文件修改时间
+	MetaSize       int64
+	MetaWorkshopID string // 原始 meta 身份；与文件名/URL 后备身份分开缓存
+	CachedAt       time.Time
 }
 
 // App struct
@@ -63,7 +65,14 @@ type App struct {
 	ctx                    context.Context
 	vpkCache               sync.Map // map[string]*VPKFileCache, key是文件路径
 	mu                     sync.RWMutex
+	vpkScanMu              sync.Mutex // 扫描与根目录切换必须串行，先于 mu 获取
 	configWriteMu          sync.Mutex
+	downloadPersistMu      sync.Mutex
+	downloadPersistTimer   *time.Timer
+	downloadExitMu         sync.Mutex
+	downloadExitRequested  bool
+	exitMu                 sync.Mutex
+	exitInProgress         bool
 	rootDir                string
 	goroutinePool          *ants.Pool
 	conflictCheckMu        sync.Mutex
@@ -86,6 +95,8 @@ type App struct {
 	workshopPreferredIP            bool
 	workshopDNSConfig              WorkshopDNSConfig
 	workshopNetwork                *workshopNetworkClients
+	apiLine                        network.APILine
+	apiGeneration                  uint64
 	workshopFixedIP                string
 	workshopMetaEnabled            bool
 	workshopUpdateCheckEnabled     bool
@@ -99,6 +110,7 @@ type App struct {
 	savedDirectories               []SavedDirectory
 	lastActiveDirectory            string
 	displayMode                    string
+	serverDisplayMode              string
 	sortType                       string
 	sortOrder                      string
 	filterLayoutMode               string
@@ -124,6 +136,7 @@ type App struct {
 
 // ConfigFile 定义配置文件结构
 type ConfigFile struct {
+	APILine                        string             `json:"apiLine"`
 	WorkshopDNS                    *WorkshopDNSConfig `json:"workshopDNS,omitempty"`
 	ModRotationConfig              RotationConfig     `json:"modRotationConfig"`
 	WorkshopPreferredIP            *bool              `json:"workshopPreferredIP,omitempty"`
@@ -139,6 +152,7 @@ type ConfigFile struct {
 	SavedDirectories               []SavedDirectory   `json:"savedDirectories"`
 	LastActiveDirectory            string             `json:"lastActiveDirectory"`
 	DisplayMode                    string             `json:"displayMode"`
+	ServerDisplayMode              string             `json:"serverDisplayMode"`
 	SortType                       string             `json:"sortType"`
 	SortOrder                      string             `json:"sortOrder"`
 	FilterLayoutMode               string             `json:"filterLayoutMode"`
@@ -149,7 +163,7 @@ type ConfigFile struct {
 	LastUpdateCheckTime            string             `json:"lastUpdateCheckTime"`
 	WindowState                    *WindowState       `json:"windowState,omitempty"`
 	SnapshotDirectory              string             `json:"snapshotDirectory,omitempty"`
-	// v2: localStorage migrated; v3: workshop DNS settings; v4: VPK list sorting.
+	// v2: localStorage migrated; v3: workshop DNS; v4: sorting; v5: API line; v6: server view.
 	MapSyncServer            string                                    `json:"mapSyncServer"`
 	MapSyncProtectedFiles    []string                                  `json:"mapSyncProtectedFiles,omitempty"`
 	MapSyncProtectionDetails map[string]ServerMapSyncProtectionDetails `json:"mapSyncProtectionDetails,omitempty"`
@@ -272,10 +286,12 @@ func NewApp() *App {
 		workshopHistoryPath:       workshopHistoryPath,
 		workshopPreferredIP:       true, // 默认开启优选IP
 		workshopDNSConfig:         defaultWorkshopDNSConfig(),
+		apiLine:                   network.APILinePrimary,
 		workshopMetaEnabled:       true,     // 默认开启工坊meta信息存储
 		workshopBrowserTarget:     "mirror", // 默认使用镜像站
 		workshopTranslateProvider: workshopTranslateProviderMicrosoft,
 		displayMode:               "list",
+		serverDisplayMode:         "list",
 		sortType:                  "name",
 		sortOrder:                 "asc",
 		filterLayoutMode:          "compact",
@@ -286,6 +302,9 @@ func NewApp() *App {
 
 	// 加载配置
 	app.loadConfig()
+	if err := app.loadDownloadTasks(); err != nil {
+		log.Printf("读取下载任务记录失败: %v", err)
+	}
 
 	return app
 }

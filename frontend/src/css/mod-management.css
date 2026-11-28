@@ -537,6 +537,189 @@ html.dark-mode .multi-select-menu {
 
 .hidden-filter-container {
   flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.mod-management-page #mod-preview-switch[hidden] {
+  display: none;
+}
+
+.mod-management-page :is(.file-list-header, .file-item) {
+  grid-template-columns: 2rem minmax(0, 2fr) 5.5rem minmax(5rem, 0.65fr) minmax(0, 1.3fr) 7.25rem;
+}
+
+.mod-management-page .actions-column {
+  justify-content: flex-end;
+}
+
+.mod-management-page .file-name {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.file-name-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.file-list-preview {
+  flex: 0 0 3.5rem;
+  height: 2.65rem;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: 0.5rem;
+  background: var(--bg-surface);
+}
+
+.file-list-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.file-list-preview-zoom {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.file-list-preview-zoom:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.mod-protection-badge {
+  display: inline-flex;
+  flex: none;
+  color: var(--success-dark, #047857);
+}
+
+.mod-protection-badge .icon-svg { width: 14px; height: 14px; }
+.mod-row-disabled :is(.file-title, .file-tags, .file-list-preview) { opacity: 0.72; }
+.mod-disabled-label {
+  display: none;
+  flex: none;
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.file-list-preview-placeholder {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--text-muted);
+}
+
+.file-list-preview-placeholder .icon-svg {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.file-list-preview .hidden {
+  display: none;
+}
+
+.mod-management-page .file-actions {
+  gap: 0.35rem !important;
+}
+
+.mod-management-page .file-actions .action-btn {
+  width: 2rem !important;
+  min-width: 2rem !important;
+  height: 2rem;
+  padding: 0 !important;
+  justify-content: center;
+  box-shadow: none !important;
+}
+
+.mod-management-page .file-actions .action-btn .btn-icon {
+  width: 1.125rem !important;
+  height: 1.125rem !important;
+  margin: 0 !important;
+  opacity: 1 !important;
+}
+
+.mod-management-page .file-actions > .detail-btn {
+  --mod-action-bg: #eeebff;
+  --mod-action-color: #5147ba;
+}
+
+.mod-management-page .file-actions > .toggle-enable {
+  --mod-action-bg: #e7f6ee;
+  --mod-action-color: #087858;
+  --mod-action-border: #c3e8d6;
+}
+
+.mod-management-page .file-actions > .toggle-disable {
+  --mod-action-bg: #fff0f1;
+  --mod-action-color: #b43843;
+  --mod-action-border: #f4d3d7;
+}
+
+.mod-management-page .file-actions > :is(.detail-btn, .toggle-enable, .toggle-disable) {
+  border-color: var(--mod-action-border, transparent) !important;
+  background: var(--mod-action-bg) !important;
+  color: var(--mod-action-color) !important;
+  transition: border-color 120ms ease !important;
+}
+
+.mod-management-page .file-actions > :is(.detail-btn, .toggle-enable, .toggle-disable):hover {
+  border-color: currentColor !important;
+  transform: none !important;
+}
+
+html.dark-mode .mod-management-page .file-actions > .detail-btn {
+  --mod-action-bg: #2e2950;
+  --mod-action-color: #c0b7ff;
+}
+
+html.dark-mode .mod-management-page .file-actions > .toggle-enable {
+  --mod-action-bg: #153c31;
+  --mod-action-color: #82e3ba;
+  --mod-action-border: #2b5e4e;
+  --mod-icon-cutout: #192230;
+}
+
+html.dark-mode .mod-management-page .file-actions > .toggle-disable {
+  --mod-action-bg: #482831;
+  --mod-action-color: #ffa8af;
+  --mod-action-border: #704653;
+  --mod-icon-cutout: #192230;
+}
+
+@media (max-width: 1024px) {
+  .mod-management-page :is(.file-list-header, .file-item) {
+    grid-template-columns: 1.5rem minmax(0, 2fr) 4.5rem minmax(0, 1fr) 7rem;
+  }
+
+  .mod-management-page :is(.file-location, .location-column) {
+    display: none;
+  }
+
+  .mod-disabled-label { display: inline; }
+}
+
+@media (max-width: 768px) {
+  .mod-management-page :is(.file-list-header, .file-item) {
+    grid-template-columns: 1.25rem minmax(0, 1fr) 3.5rem 7rem;
+  }
+
+  .mod-management-page .tags-column {
+    display: none;
+  }
+
+  .file-list-preview {
+    flex-basis: 2.5rem;
+    height: 2rem;
+  }
 }
 
 html.dark-mode .mod-management-page .filter-bar {

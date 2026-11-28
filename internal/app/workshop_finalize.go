@@ -16,7 +16,7 @@ var syncFinalizeMu sync.Mutex
 // created. Linking the completed file fails atomically if the target exists.
 // No cached workshop or disabled file is removed by a synchronization task.
 func finalizeSyncDownload(task *DownloadTask, temporaryPath string) (string, error) {
-	if task.rootDirectory == "" || task.TotalSize <= 0 {
+	if task.rootDir == "" || task.TotalSize <= 0 {
 		return "", fmt.Errorf("同步下载缺少目标目录或预期文件大小")
 	}
 	info, err := os.Stat(temporaryPath)
@@ -33,7 +33,7 @@ func finalizeSyncDownload(task *DownloadTask, temporaryPath string) (string, err
 	if filename != task.WorkshopID+".vpk" {
 		return "", fmt.Errorf("同步文件名必须为工坊 ID.vpk")
 	}
-	targetPath := filepath.Join(task.rootDirectory, filename)
+	targetPath := filepath.Join(task.rootDir, filename)
 	quarantineDirectory := ""
 	if existing, err := os.Lstat(targetPath); err == nil {
 		if task.preserveExisting {
@@ -51,7 +51,7 @@ func finalizeSyncDownload(task *DownloadTask, temporaryPath string) (string, err
 			_ = os.Remove(temporaryPath)
 			return targetPath, nil
 		}
-		quarantineDirectory, _, err = quarantineSyncMaps(task.rootDirectory, []ServerSyncLocal{{
+		quarantineDirectory, _, err = quarantineSyncMaps(task.rootDir, []ServerSyncLocal{{
 			Name: filename, Size: existing.Size(), Modified: existing.ModTime().UnixNano(), WorkshopID: task.WorkshopID,
 		}})
 		if err != nil {
@@ -64,7 +64,7 @@ func finalizeSyncDownload(task *DownloadTask, temporaryPath string) (string, err
 		if quarantineDirectory == "" {
 			return "", cause
 		}
-		if err := restoreSyncUpdate(task.rootDirectory, quarantineDirectory); err != nil {
+		if err := restoreSyncUpdate(task.rootDir, quarantineDirectory); err != nil {
 			return "", fmt.Errorf("%w；旧文件保留在 %s，回退：%v", cause, quarantineDirectory, err)
 		}
 		return "", fmt.Errorf("%w；旧版本已还原，隔离记录：%s", cause, quarantineDirectory)

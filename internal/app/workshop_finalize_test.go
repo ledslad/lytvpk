@@ -13,7 +13,7 @@ func syncFinalizeFixture(t *testing.T, root string) (*DownloadTask, string) {
 	if err := os.WriteFile(temporaryPath, []byte("complete"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return &DownloadTask{WorkshopID: "123456", Filename: "123456.vpk", TotalSize: 8, rootDirectory: root}, temporaryPath
+	return &DownloadTask{WorkshopID: "123456", Filename: "123456.vpk", TotalSize: 8, rootDir: root}, temporaryPath
 }
 
 func TestFinalizeSyncRejectsShortDownload(t *testing.T) {

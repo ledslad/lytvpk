@@ -90,8 +90,15 @@ async function fixture(t, initialRules = []) {
       });
     },
     StartServerMapSync: async (...args) => { state.started.push(args); return { queued: 1, quarantined: 0 }; },
-    RestoreLastServerMapSync: async () => 1,
-    PreviewServerMapSyncTrash: async () => state.trash || ({ id: "trash-1", directory: state.root, maps: 2, files: 4, bytes: 1024, batches: 1, skipped: 0 }),
+    RestoreServerMapSyncTrashBatch: async (...args) => { state.restored = args; return 1; },
+    RestoreServerMapSyncTrashEntry: async (...args) => { state.restored = args; return 1; },
+    PreviewServerMapSyncTrash: async () => state.trash || ({
+      id: "trash-1", directory: state.root, maps: 2, files: 4, bytes: 1024, batches: 1, skipped: 0,
+      entries: [
+        { name: "first.vpk", title: "First map", batch: "batch-1", size: 512 },
+        { name: "second.vpk", title: "Second map", batch: "batch-1", size: 512 },
+      ],
+    }),
     ClearServerMapSyncTrash: async (id) => { state.cleared.push(id); return { files: 4, bytes: 1024, errors: [] }; },
     showConfirmModal: (title, message, confirm) => { state.confirmation = { title, message, confirm }; },
     switchAppPage: () => {}, BrowserOpenURL: () => {},
@@ -174,7 +181,7 @@ test("local protection search covers all pages and removal clamps the page", asy
 
 test("server allowlist disables the existing cleanup choice", async (t) => {
   const { parent, state, button, message } = await fixture(t);
-  state.plan = { id: "approved", server: "cd.fastbot.top", directory: state.root, allowlist_enabled: true };
+  state.plan = { id: "approved", server: "cd.fastbot.top", directory: state.root, allowlist_enabled: true, missing: [{ id: "map" }] };
   await button("预览变更").emit("click");
   assert.equal(findAll(parent, (node) => node.type === "checkbox")[0].disabled, true);
   assert.match(message.textContent, /服务器已启用同步白名单/);
@@ -191,7 +198,8 @@ test("safehouse requires a preview and keeps cleanup optional with folded detail
   assert.equal(button("同步地图").disabled, false);
   const details = findAll(parent, (node) => node.tagName === "details");
   assert.equal(details.length, 2);
-  assert.ok(details.every((node) => !node.open));
+  assert.equal(details[0].open, true);
+  assert.equal(details[1].open, false);
   assert.match(details[1].textContent, /Old campaign · old\.vpk · 512 B/);
   const cleanup = findAll(parent, (node) => node.type === "checkbox")[0];
   cleanup.checked = false;
@@ -289,18 +297,33 @@ test("changing addons directory invalidates the previous preview", async (t) => 
   assert.equal(button("同步地图").disabled, true);
 });
 
-test("restoring isolated maps clears the old plan and reports the restored count", async (t) => {
-  const { parent, button, message } = await fixture(t);
+test("restoring the latest previewed batch clears the old plan and reports the restored count", async (t) => {
+  const { parent, state, button, message } = await fixture(t);
   await button("预览变更").emit("click");
+  await button("回收站").emit("click");
   await button("恢复上次清理").emit("click");
+  assert.deepEqual(state.restored, ["trash-1", "batch-1"]);
   assert.equal(button("同步地图").disabled, true);
   assert.match(message.textContent, /已恢复 1 张地图/);
   assert.equal(findAll(parent, (node) => node.tagName === "details").length, 0);
 });
 
+test("the recycle bin filters maps and restores the selected VPK", async (t) => {
+  const { parent, state, button, message } = await fixture(t);
+  await button("回收站").emit("click");
+  const search = findAll(parent, (node) => node["aria-label"] === "搜索回收站")[0];
+  search.value = "second";
+  await search.emit("input");
+  assert.equal(findAll(parent, (node) => node["aria-label"] === "恢复 first.vpk").length, 0);
+  await findAll(parent, (node) => node["aria-label"] === "恢复 second.vpk")[0].emit("click");
+  assert.deepEqual(state.restored, ["trash-1", "batch-1", "second.vpk"]);
+  assert.match(message.textContent, /已恢复 second.vpk/);
+});
+
 test("emptying the map recycle bin requires explicit confirmation and invalidates the preview", async (t) => {
   const { state, button, message } = await fixture(t);
   await button("预览变更").emit("click");
+  await button("回收站").emit("click");
   await button("清空回收站").emit("click");
   assert.deepEqual(state.cleared, []);
   assert.match(state.confirmation.message, /永久删除 2 个地图 VPK/);
@@ -312,13 +335,14 @@ test("emptying the map recycle bin requires explicit confirmation and invalidate
 });
 
 test("an empty recycle bin does not ask for deletion confirmation", async (t) => {
-  const { state, button, message } = await fixture(t);
+  const { parent, state, button } = await fixture(t);
   state.trash = { id: "empty", batches: 0, files: 0, skipped: 1 };
+  await button("回收站").emit("click");
   await button("清空回收站").emit("click");
   assert.deepEqual(state.cleared, []);
   assert.equal(state.confirmation, null);
-  assert.match(message.textContent, /没有可安全清理的文件/);
-  assert.match(message.textContent, /已保留 1 个/);
+  assert.match(parent.textContent, /没有可安全清理的文件/);
+  assert.match(parent.textContent, /已保留 1 个/);
 });
 
 test("status refresh belongs to the safehouse page and server connections remain separate", async (t) => {
@@ -342,6 +366,7 @@ test("status refresh belongs to the safehouse page and server connections remain
 test("recycle bin reports skipped batches without claiming success or touching manual disabled files", async (t) => {
   const { state, button, message } = await fixture(t);
   state.trash = { id: "partial", batches: 1, files: 2, maps: 1, skipped: 1, skipped_reasons: ["server-sync-broken: 无效的地图恢复记录"] };
+  await button("回收站").emit("click");
   await button("清空回收站").emit("click");
   assert.deepEqual(state.cleared, []);
   assert.match(state.confirmation.message, /手动禁用的文件不受影响/);

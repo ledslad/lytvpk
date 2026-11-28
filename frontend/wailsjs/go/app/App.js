@@ -58,6 +58,10 @@ export function ClearWorkshopHistory() {
   return window['go']['app']['App']['ClearWorkshopHistory']();
 }
 
+export function ConfirmPauseDownloadTask(arg1) {
+  return window['go']['app']['App']['ConfirmPauseDownloadTask'](arg1);
+}
+
 export function ConnectToServer(arg1) {
   return window['go']['app']['App']['ConnectToServer'](arg1);
 }
@@ -158,6 +162,18 @@ export function ForceExit() {
   return window['go']['app']['App']['ForceExit']();
 }
 
+export function ForceExitWithPauseLossAccepted(arg1) {
+  return window['go']['app']['App']['ForceExitWithPauseLossAccepted'](arg1);
+}
+
+export function GetAPILine() {
+  return window['go']['app']['App']['GetAPILine']();
+}
+
+export function GetAPILineStatus() {
+  return window['go']['app']['App']['GetAPILineStatus']();
+}
+
 export function GetAddonListOrder() {
   return window['go']['app']['App']['GetAddonListOrder']();
 }
@@ -188,6 +204,10 @@ export function GetCurrentBestIP() {
 
 export function GetCurrentBestIPOption() {
   return window['go']['app']['App']['GetCurrentBestIPOption']();
+}
+
+export function GetDownloadExitRisk() {
+  return window['go']['app']['App']['GetDownloadExitRisk']();
 }
 
 export function GetDownloadTasks() {
@@ -258,6 +278,10 @@ export function GetVPKFiles() {
   return window['go']['app']['App']['GetVPKFiles']();
 }
 
+export function GetVPKListThumbnail(arg1) {
+  return window['go']['app']['App']['GetVPKListThumbnail'](arg1);
+}
+
 export function GetVPKLoadOrder(arg1) {
   return window['go']['app']['App']['GetVPKLoadOrder'](arg1);
 }
@@ -294,6 +318,10 @@ export function GetWorkshopIPOptions() {
   return window['go']['app']['App']['GetWorkshopIPOptions']();
 }
 
+export function GetWorkshopIPSettings() {
+  return window['go']['app']['App']['GetWorkshopIPSettings']();
+}
+
 export function GetWorkshopMetaEnabled() {
   return window['go']['app']['App']['GetWorkshopMetaEnabled']();
 }
@@ -326,6 +354,10 @@ export function HandleFileDrop(arg1) {
   return window['go']['app']['App']['HandleFileDrop'](arg1);
 }
 
+export function HandlePlannedFileDrop(arg1, arg2) {
+  return window['go']['app']['App']['HandlePlannedFileDrop'](arg1, arg2);
+}
+
 export function HandleProtocolURL(arg1) {
   return window['go']['app']['App']['HandleProtocolURL'](arg1);
 }
@@ -344,6 +376,10 @@ export function HasWorkshopTranslateCustomAPIKey() {
 
 export function HotReloadPanelMaps(arg1) {
   return window['go']['app']['App']['HotReloadPanelMaps'](arg1);
+}
+
+export function InspectDroppedFolders(arg1) {
+  return window['go']['app']['App']['InspectDroppedFolders'](arg1);
 }
 
 export function InstallSprayVPK(arg1) {
@@ -418,6 +454,10 @@ export function ParseWorkshopID(arg1) {
   return window['go']['app']['App']['ParseWorkshopID'](arg1);
 }
 
+export function PauseDownloadTask(arg1) {
+  return window['go']['app']['App']['PauseDownloadTask'](arg1);
+}
+
 export function PreviewServerMapSync(arg1, arg2) {
   return window['go']['app']['App']['PreviewServerMapSync'](arg1, arg2);
 }
@@ -456,6 +496,18 @@ export function RestoreLastServerMapSync() {
 
 export function RestoreProblemModScan() {
   return window['go']['app']['App']['RestoreProblemModScan']();
+}
+
+export function RestoreServerMapSyncTrashBatch(arg1, arg2) {
+  return window['go']['app']['App']['RestoreServerMapSyncTrashBatch'](arg1, arg2);
+}
+
+export function RestoreServerMapSyncTrashEntry(arg1, arg2, arg3) {
+  return window['go']['app']['App']['RestoreServerMapSyncTrashEntry'](arg1, arg2, arg3);
+}
+
+export function ResumeDownloadTask(arg1) {
+  return window['go']['app']['App']['ResumeDownloadTask'](arg1);
 }
 
 export function RetryDownloadTask(arg1) {
@@ -530,6 +582,10 @@ export function SendPanelRconCommand(arg1, arg2) {
   return window['go']['app']['App']['SendPanelRconCommand'](arg1, arg2);
 }
 
+export function SetAPILine(arg1) {
+  return window['go']['app']['App']['SetAPILine'](arg1);
+}
+
 export function SetAddonListOrder(arg1) {
   return window['go']['app']['App']['SetAddonListOrder'](arg1);
 }
@@ -572,6 +628,10 @@ export function SetWorkshopDNSConfig(arg1) {
 
 export function SetWorkshopFixedIP(arg1) {
   return window['go']['app']['App']['SetWorkshopFixedIP'](arg1);
+}
+
+export function SetWorkshopIPSettings(arg1) {
+  return window['go']['app']['App']['SetWorkshopIPSettings'](arg1);
 }
 
 export function SetWorkshopMetaEnabled(arg1) {

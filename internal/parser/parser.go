@@ -1,12 +1,6 @@
 package parser
 
 import (
-	"bytes"
-	"encoding/base64"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,8 +34,7 @@ func ParseVPKFile(filePath string) (*VPKFile, error) {
 	// 第一步:确定VPK的主要类型
 	vpkType := DetermineVPKType(archive)
 
-	// 提前提取资源信息（预览图和addoninfo），为后续处理提供元数据支持
-	ExtractVPKResources(opener, archive, vpkFile, filePath)
+	parseAddonInfoFromFile(opener, findFileInArchive(archive, "addoninfo.txt"), vpkFile)
 
 	secondaryTags := make(map[string]bool)
 	chapters := make(map[string]ChapterInfo)
@@ -81,6 +74,19 @@ func ParseVPKFile(filePath string) (*VPKFile, error) {
 	}
 
 	return vpkFile, nil
+}
+
+// ReadVPKAddonInfo reads addoninfo without extracting images or map assets.
+func ReadVPKAddonInfo(filePath string) (VPKFile, error) {
+	opener := vpk.Single(filePath)
+	defer opener.Close()
+	archive, err := opener.ReadArchive()
+	if err != nil {
+		return VPKFile{}, err
+	}
+	var info VPKFile
+	parseAddonInfoFromFile(opener, findFileInArchive(archive, "addoninfo.txt"), &info)
+	return info, nil
 }
 
 var tagRegex = regexp.MustCompile(`^(_)?\[(.*?)\](.*)$`)
@@ -156,247 +162,66 @@ func GetSecondaryTags(vpkFiles []VPKFile, primaryTag string) []string {
 	return result
 }
 
-// ExtractPreviewImage 从VPK中提取预览图并转换为Base64
-// 采用三级查找策略:
-// 1. 优先查找 addonimage.jpg (Steam 创意工坊标准)
-// 2. 查找内部其他预览图
-// 3. 查找外部同名 .jpg 文件
-func ExtractPreviewImage(opener *vpk.Opener, archive *vpk.Archive, vpkFilePath string) string {
-	// ========== 优先级 1: 查找 addonimage.jpg ==========
-	// Steam 创意工坊的标准缩略图文件名
-	addonImageFile := findFileInArchive(archive, "addonimage.jpg")
-	if addonImageFile != nil {
-		base64Data := readAndEncodeImage(opener, addonImageFile)
-		if base64Data != "" {
-			return base64Data
+// ReadVPKPreview opens one preview at a time, preferring a sibling image.
+func ReadVPKPreview(filePath string, readImage func(io.Reader) string) string {
+	base := strings.TrimSuffix(filePath, filepath.Ext(filePath))
+	for _, ext := range []string{".jpg", ".png", ".jpeg", ".gif"} {
+		file, err := os.Open(base + ext)
+		if err != nil {
+			continue
+		}
+		image := readImage(file)
+		file.Close()
+		if image != "" {
+			return image
 		}
 	}
 
-	// ========== 优先级 2: 查找其他预览图 (原有逻辑) ==========
-	// 常见的预览图路径模式
-	previewPatterns := []string{
-		".jpg",
-		".jpeg",
-		".png",
-		"materials/vgui/maps/menu/",
-		"materials/vgui/loadingscreen",
-		"resource/overviews/",
+	opener := vpk.Single(filePath)
+	defer opener.Close()
+	archive, err := opener.ReadArchive()
+	if err != nil {
+		return ""
 	}
-
-	var previewFile *vpk.File
-
-	// 遍历所有文件，查找预览图
-	for i := range archive.Files {
-		file := &archive.Files[i]
-		filename := strings.ToLower(file.Name())
-
-		// 检查是否匹配预览图模式
-		for _, pattern := range previewPatterns {
-			if strings.Contains(filename, pattern) {
-				// 确保是图片文件
-				if strings.HasSuffix(filename, ".png") ||
-					strings.HasSuffix(filename, ".jpg") ||
-					strings.HasSuffix(filename, ".jpeg") ||
-					strings.HasSuffix(filename, ".gif") {
-					previewFile = file
-					break
-				}
-			}
-		}
-
-		if previewFile != nil {
-			break
-		}
+	addonImage := findFileInArchive(archive, "addonimage.jpg")
+	if image := readArchivePreview(opener, addonImage, readImage); image != "" {
+		return image
 	}
-
-	if previewFile != nil {
-		if base64Data := readAndEncodeImage(opener, previewFile); base64Data != "" {
-			return base64Data
+	for index := range archive.Files {
+		file := &archive.Files[index]
+		if file == addonImage {
+			continue
 		}
-	}
-
-	// ========== 优先级 3: 查找外部同名图片文件 (.jpg, .png, .jpeg) ==========
-	// 例如: xxx.vpk -> xxx.jpg
-	basePath := strings.TrimSuffix(vpkFilePath, filepath.Ext(vpkFilePath))
-	exts := []string{".jpg", ".png", ".jpeg", ".gif"}
-
-	for _, ext := range exts {
-		externalPath := basePath + ext
-		if fileExists(externalPath) {
-			if base64Data := readExternalImageFile(externalPath); base64Data != "" {
-				return base64Data
+		switch strings.ToLower(filepath.Ext(file.Name())) {
+		case ".png", ".jpg", ".jpeg":
+			if image := readArchivePreview(opener, file, readImage); image != "" {
+				return image
 			}
 		}
 	}
-
 	return ""
 }
 
-// findFileInArchive 在 VPK 中查找指定文件名（不区分大小写）
-func findFileInArchive(archive *vpk.Archive, targetName string) *vpk.File {
-	targetLower := strings.ToLower(targetName)
-	for i := range archive.Files {
-		file := &archive.Files[i]
-		if strings.ToLower(file.Name()) == targetLower {
-			return file
-		}
+func readArchivePreview(opener *vpk.Opener, file *vpk.File, readImage func(io.Reader) string) string {
+	if file == nil {
+		return ""
 	}
-	return nil
-}
-
-// readAndEncodeImage 读取 VPK 内部文件并编码为 Base64
-func readAndEncodeImage(opener *vpk.Opener, file *vpk.File) string {
 	reader, err := file.Open(opener)
 	if err != nil {
 		return ""
 	}
 	defer reader.Close()
-
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return ""
-	}
-
-	return encodeImageToBase64(data)
+	return readImage(reader)
 }
 
-// readExternalImageFile 读取外部图片文件并编码为 Base64
-func readExternalImageFile(filePath string) string {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return ""
-	}
-
-	return encodeImageToBase64(data)
-}
-
-// encodeImageToBase64 将图片数据编码为 Base64 Data URL
-func encodeImageToBase64(data []byte) string {
-	// 尝试解码图片以验证格式
-	_, format, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return ""
-	}
-
-	// 如果是VTF格式（Valve纹理格式），我们暂时跳过
-	// 因为需要特殊的VTF解码器
-	if format != "png" && format != "jpeg" && format != "gif" {
-		return ""
-	}
-
-	// 将图片数据转换为Base64
-	base64Str := base64.StdEncoding.EncodeToString(data)
-
-	// 根据格式添加Data URL前缀
-	var dataURL string
-	switch format {
-	case "png":
-		dataURL = "data:image/png;base64," + base64Str
-	case "jpeg":
-		dataURL = "data:image/jpeg;base64," + base64Str
-	case "gif":
-		dataURL = "data:image/gif;base64," + base64Str
-	default:
-		return ""
-	}
-
-	return dataURL
-}
-
-// fileExists 检查文件是否存在
-func fileExists(filePath string) bool {
-	_, err := os.Stat(filePath)
-	return err == nil
-}
-
-// ExtractVPKResources 一次性提取VPK中的预览图和addoninfo信息
-// 优化性能：只遍历一次archive，同时查找预览图和addoninfo.txt
-func ExtractVPKResources(opener *vpk.Opener, archive *vpk.Archive, vpkFile *VPKFile, vpkFilePath string) {
-	var addonImageFile *vpk.File
-	var addonInfoFile *vpk.File
-	var previewFile *vpk.File
-
-	// 预览图匹配模式
-	previewPatterns := []string{
-		".jpg",
-		".jpeg",
-		".png",
-		"materials/vgui/maps/menu/",
-		"materials/vgui/loadingscreen",
-		"resource/overviews/",
-	}
-
-	// 只遍历一次archive，同时查找多个文件
-	for i := range archive.Files {
-		file := &archive.Files[i]
-		filename := strings.ToLower(file.Name())
-
-		// 查找 addonimage.jpg (最高优先级的预览图)
-		if addonImageFile == nil && filename == "addonimage.jpg" {
-			addonImageFile = file
-		}
-
-		// 查找 addoninfo.txt
-		if addonInfoFile == nil && filename == "addoninfo.txt" {
-			addonInfoFile = file
-		}
-
-		// 查找其他预览图（如果还没找到addonimage.jpg）
-		if previewFile == nil && addonImageFile == nil {
-			for _, pattern := range previewPatterns {
-				if strings.Contains(filename, pattern) {
-					if strings.HasSuffix(filename, ".png") ||
-						strings.HasSuffix(filename, ".jpg") ||
-						strings.HasSuffix(filename, ".jpeg") {
-						previewFile = file
-						break
-					}
-				}
-			}
-		}
-
-		// 如果所有需要的文件都找到了，提前退出循环
-		if addonImageFile != nil && addonInfoFile != nil {
-			break
+func findFileInArchive(archive *vpk.Archive, targetName string) *vpk.File {
+	for index := range archive.Files {
+		file := &archive.Files[index]
+		if strings.EqualFold(file.Name(), targetName) {
+			return file
 		}
 	}
-
-	// 处理预览图
-	vpkFile.PreviewImage = extractPreviewImageFromFiles(opener, addonImageFile, previewFile, vpkFilePath)
-
-	// 处理addoninfo
-	parseAddonInfoFromFile(opener, addonInfoFile, vpkFile)
-}
-
-// extractPreviewImageFromFiles 从找到的文件中提取预览图
-func extractPreviewImageFromFiles(opener *vpk.Opener, addonImageFile, previewFile *vpk.File, vpkFilePath string) string {
-	// 优先级1: 外部同名图片文件
-	basePath := strings.TrimSuffix(vpkFilePath, filepath.Ext(vpkFilePath))
-	exts := []string{".jpg", ".png", ".jpeg", ".gif"}
-	for _, ext := range exts {
-		externalPath := basePath + ext
-		if fileExists(externalPath) {
-			if base64Data := readExternalImageFile(externalPath); base64Data != "" {
-				return base64Data
-			}
-		}
-	}
-
-	// 优先级2: addonimage.jpg
-	if addonImageFile != nil {
-		if base64Data := readAndEncodeImage(opener, addonImageFile); base64Data != "" {
-			return base64Data
-		}
-	}
-
-	// 优先级3: 其他预览图
-	if previewFile != nil {
-		if base64Data := readAndEncodeImage(opener, previewFile); base64Data != "" {
-			return base64Data
-		}
-	}
-
-	return ""
+	return nil
 }
 
 // parseAddonInfoFromFile 从addoninfo.txt文件解析信息

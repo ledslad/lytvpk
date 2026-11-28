@@ -1,6 +1,7 @@
 import {
   initAppShell,
   switchAppPage,
+  getCurrentPage,
   refreshActiveIndicator,
 } from "../core/ui-shell.js";
 import {
@@ -8,6 +9,7 @@ import {
   initConfig,
   migrateLegacyLocalStorageIfNeeded,
   saveConfig,
+  updateConfigCache,
 } from "../core/config.js";
 import { initTheme, setupThemeToggle } from "../core/theme.js";
 import { escapeHtml } from "../core/utils.js";
@@ -27,6 +29,7 @@ import {
 import {
   configureDropImport,
   handleDropImportPaths,
+  inspectDroppedFolders,
 } from "./drop-import.js";
 import {
   configureModelStatsScan,
@@ -37,10 +40,7 @@ import { mountSafehousePage } from "./safehouse/safehouse.js";
 import {
   configureServers,
   setupServerModalListeners,
-  openServerModal,
   closeServerModal,
-  renderServers,
-  refreshAllServers,
   setupLaunchServerMenu,
   initServerStorage,
   getServers,
@@ -84,6 +84,9 @@ import {
   initWatchLaterStorage,
 } from "./workshop/workshop-browser.js";
 import { showError, showNotification, handleError } from "../core/toast.js";
+import { getAPILineSnapshot, isCurrentAPILine } from "../core/api-line.js";
+import { showWorkshopRequestError } from "./workshop/request-error.js";
+import { showWorkshopUpdateResult } from "./update/workshop-check.js";
 import { appState, applyConfigToAppState } from "./state.js";
 import { renderFileList } from "./file-list/render.js";
 import {
@@ -125,12 +128,15 @@ import {
 } from "./mods/mod-rotation.js";
 import {
   openWorkshopModal,
+  openWorkshopParse,
   closeWorkshopModal,
   checkWorkshopUrl,
   downloadWorkshopFile,
+  updateDownloadButtonLabel,
   copyCurrentDownloadUrls,
   applyWorkshopGroups,
 } from "./downloads/workshop-modal.js";
+import { initDownloadsPage, selectDownloadsTab } from "./downloads/downloads-page.js";
 import {
   refreshTaskList,
   updateTaskInList,
@@ -144,7 +150,12 @@ import {
   setupBatchTagsModalListeners,
 } from "./file-list/batch-tags.js";
 import { showConfirmModal } from "./modals/confirm.js";
-import { showExitModal, closeExitModal, confirmExit } from "./modals/exit.js";
+import {
+  showExitModal,
+  closeExitModal,
+  confirmExit,
+  showExitSaveError,
+} from "./modals/exit.js";
 import { showInfoModal, closeInfoModal } from "./modals/info.js";
 import { closeModal, showFileDetail } from "./modals/detail.js";
 import {
@@ -164,6 +175,8 @@ import {
 
 import {
   HandleFileDrop,
+  HandlePlannedFileDrop,
+  InspectDroppedFolders,
   FetchServerInfo,
   FetchPlayerList,
   ConnectToServer,
@@ -172,10 +185,13 @@ import {
   CheckUpdate,
   GetMirrorsInitial,
   TestMirrorsLatency,
-  GetWorkshopPreferredIP,
+  GetWorkshopIPSettings,
+  SetWorkshopIPSettings,
   GetWorkshopDNSConfig,
   SetWorkshopDNSConfig,
-  GetWorkshopFixedIP,
+  GetAPILine,
+  SetAPILine,
+  GetAPILineStatus,
   GetWorkshopIPOptions,
   GetWorkshopMetaEnabled,
   GetWorkshopUpdateCheckEnabled,
@@ -188,8 +204,6 @@ import {
   GetCurrentBestIP,
   GetCurrentBestIPOption,
   CheckConflicts,
-  SetWorkshopPreferredIP,
-  SetWorkshopFixedIP,
   SetWorkshopMetaEnabled,
   SetWorkshopUpdateCheckEnabled,
   SetWorkshopBrowserTarget,
@@ -238,6 +252,7 @@ import {
   OnFileDrop,
   BrowserOpenURL,
   ClipboardGetText,
+  ClipboardSetText,
   WindowMinimise,
   WindowToggleMaximise,
   Quit,
@@ -268,6 +283,9 @@ const ChangePanelDifficulty = (serverID, difficulty) => {
 };
 
 configureServers({
+  getConfig,
+  saveConfig,
+  updateConfigCache,
   showError,
   showNotification,
   showConfirmModal,
@@ -281,6 +299,7 @@ configureServers({
   SaveServerStorage,
   BrowserOpenURL,
   ClipboardGetText,
+  ClipboardSetText,
   FetchPanelServerStatus,
   RestartPanelServer,
   FetchPanelMapList,
@@ -313,6 +332,8 @@ configureUpdates({
 });
 
 configureConflicts({
+  showFileDetail,
+  refreshFilesKeepFilter,
   EventsOn,
   showError,
   CheckConflicts,
@@ -328,6 +349,8 @@ configureModelStatsScan({
 configureDropImport({
   EventsOn,
   HandleFileDrop,
+  HandlePlannedFileDrop,
+  InspectDroppedFolders,
 });
 
 configureSettings({
@@ -344,10 +367,13 @@ configureSettings({
   SetSnapshotDirectory,
   OpenSnapshotDirectory,
   renderSettingsPage,
-  GetWorkshopPreferredIP,
+  GetWorkshopIPSettings,
+  SetWorkshopIPSettings,
   GetWorkshopDNSConfig,
   SetWorkshopDNSConfig,
-  GetWorkshopFixedIP,
+  GetAPILine,
+  SetAPILine,
+  GetAPILineStatus,
   GetWorkshopIPOptions,
   GetWorkshopMetaEnabled,
   GetWorkshopUpdateCheckEnabled,
@@ -359,8 +385,6 @@ configureSettings({
   IsSelectingIP,
   GetCurrentBestIP,
   GetCurrentBestIPOption,
-  SetWorkshopPreferredIP,
-  SetWorkshopFixedIP,
   SetWorkshopMetaEnabled,
   SetWorkshopUpdateCheckEnabled,
   SetWorkshopBrowserTarget,
@@ -378,6 +402,8 @@ configureWorkshopBrowser({
   showNotification,
   showError,
   BrowserOpenURL,
+  ClipboardGetText,
+  ClipboardSetText,
   FetchWorkshopList,
   FetchWorkshopDetail,
   TranslateWorkshopDescription,
@@ -386,6 +412,7 @@ configureWorkshopBrowser({
   IsSelectingIP,
   closeModal,
   openWorkshopModal,
+  openWorkshopParse,
   EventsOn,
   GetWorkshopWatchLaterStorage,
   SaveWorkshopWatchLaterStorage,
@@ -402,6 +429,39 @@ document.addEventListener("DOMContentLoaded", function () {
 const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000; // 24小时
 
 let _updateCheckTimer = null;
+let _updateCheckPending = false;
+
+async function runScheduledWorkshopUpdateCheck() {
+  const isEnabled = () => {
+    const config = getConfig();
+    return config.workshopUpdateCheckEnabled === true && config.workshopMetaEnabled === true;
+  };
+  if (_updateCheckPending || !isEnabled()) return;
+  _updateCheckPending = true;
+  const snapshot = getAPILineSnapshot();
+  const line = snapshot.line;
+  try {
+    const result = await CheckModUpdates();
+    if (!isCurrentAPILine(snapshot) || !isEnabled()) return;
+    if (!showWorkshopUpdateResult(result, { line, onRetry: runScheduledWorkshopUpdateCheck, notify: showNotification })) return;
+    const nextConfig = getConfig();
+    nextConfig.lastUpdateCheckTime = String(Date.now());
+    saveConfig(nextConfig);
+  } catch (err) {
+    if (!isCurrentAPILine(snapshot) || !isEnabled()) return;
+    showWorkshopRequestError({
+      title: "更新检查未完成",
+      error: err,
+      line,
+      fallback: "未能取得工坊更新检查结果，请重新检查。",
+      retryLabel: "重新检查",
+      retryHint: "可以点击“重新检查”再次检查，或在设置中切换线路后重试。",
+      onRetry: runScheduledWorkshopUpdateCheck,
+    });
+  } finally {
+    _updateCheckPending = false;
+  }
+}
 
 async function initUpdateCheck() {
   try {
@@ -414,16 +474,7 @@ async function initUpdateCheck() {
     const now = Date.now();
     if (!lastCheck || now - Number(lastCheck) >= UPDATE_CHECK_INTERVAL) {
       // 延迟30秒后首次检测，避免和IP优选等其他启动任务冲突
-      setTimeout(async () => {
-        try {
-          await CheckModUpdates();
-          const nextConfig = getConfig();
-          nextConfig.lastUpdateCheckTime = String(Date.now());
-          saveConfig(nextConfig);
-        } catch (err) {
-          console.warn("更新检测失败:", err);
-        }
-      }, 30000);
+      setTimeout(runScheduledWorkshopUpdateCheck, 30000);
     }
 
     // 每小时检查一次是否超过24小时
@@ -432,14 +483,7 @@ async function initUpdateCheck() {
       async () => {
         const last = getConfig().lastUpdateCheckTime;
         if (!last || Date.now() - Number(last) >= UPDATE_CHECK_INTERVAL) {
-          try {
-            await CheckModUpdates();
-            const nextConfig = getConfig();
-            nextConfig.lastUpdateCheckTime = String(Date.now());
-            saveConfig(nextConfig);
-          } catch (err) {
-            console.warn("定时更新检测失败:", err);
-          }
+          await runScheduledWorkshopUpdateCheck();
         }
       },
       60 * 60 * 1000
@@ -487,6 +531,13 @@ function getDataTransferTypes(event) {
 }
 
 function getDroppedFiles(event) {
+  const items = Array.from(event.dataTransfer?.items || []);
+  if (items.length > 0) {
+    return items
+      .filter((item) => item.kind === "file" && !item.webkitGetAsEntry?.()?.isDirectory)
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+  }
   return Array.from(event.dataTransfer?.files || []);
 }
 
@@ -552,12 +603,15 @@ async function initializeApp() {
 
   await initConfig();
   applyConfigToAppState();
+  appState.syncProtectionRules = new Set((getConfig().mapSyncProtectedFiles || []).map((rule) => rule.toLowerCase()));
+  appState.showModPreviews = localStorage.getItem("lytvpk-mod-list-previews") !== "false";
   await initServerStorage();
   await initWatchLaterStorage();
 
   initTheme();
   initAppShell();
   mountSafehousePage();
+  initDownloadsPage();
   setupThemeToggle();
   setupPageChangeListeners();
   setupSettingsAndAboutListeners();
@@ -599,6 +653,17 @@ async function initializeApp() {
 }
 
 function setupSettingsAndAboutListeners() {
+  document.addEventListener("workshop:open-line-settings", async () => {
+    await showGlobalSettings();
+    if (getCurrentPage() !== "settings") return;
+    const form = document.getElementById("settings-api-line-form");
+    if (!form?.isConnected) return;
+    document.querySelector('#settings-page-content .settings-nav-item[data-panel="network"]')?.click();
+    form.scrollIntoView({ behavior: "smooth", block: "center" });
+    form.setAttribute("tabindex", "-1");
+    form.setAttribute("aria-label", "API 线路设置");
+    form.focus({ preventScroll: true });
+  });
   document.addEventListener("app:page-change", (event) => {
     const page = event.detail.page;
 
@@ -683,6 +748,14 @@ function setupEventListeners() {
     });
   }
 
+  const modPreviews = document.getElementById("show-mod-previews");
+  modPreviews.checked = appState.showModPreviews;
+  modPreviews.addEventListener("change", (event) => {
+    appState.showModPreviews = event.target.checked;
+    localStorage.setItem("lytvpk-mod-list-previews", String(appState.showModPreviews));
+    renderFileList();
+  });
+
   // 排序功能
   setupSortEvents();
   setupLoadOrderEditor();
@@ -703,7 +776,10 @@ function setupEventListeners() {
 
   // 解析历史下拉（点击记录直接展示解析时的结果快照）
   setupWorkshopHistory({
-    onSelect: (item) => applyWorkshopGroups([item.group]),
+    onSelect: (item) => {
+      selectDownloadsTab("parse");
+      applyWorkshopGroups([item.group]);
+    },
   });
 
   // ESC 键取消所有 mod 选择
@@ -965,11 +1041,6 @@ function setupBatchActionEvents() {
     .getElementById("mod-rotation-btn")
     ?.addEventListener("click", toggleModRotation);
 
-  // 服务器收藏按钮
-  document
-    .getElementById("server-favorites-btn")
-    ?.addEventListener("click", openServerModal);
-
   setupServerModalListeners();
   setupLaunchServerMenu();
 
@@ -1077,6 +1148,7 @@ function setupBatchActionEvents() {
     });
 
   document.getElementById("download-url")?.addEventListener("input", (e) => {
+    updateDownloadButtonLabel();
     const val = e.target.value;
     const optimizedIpContainer = document.getElementById(
       "optimized-ip-container"
@@ -1156,18 +1228,25 @@ function setupWailsEvents() {
     handlePanelUploadTasksCleared();
   });
 
-  EventsOn("show_exit_confirmation", () => {
-    showExitModal();
+  EventsOn("show_exit_confirmation", (details) => {
+    showExitModal(details || {});
+  });
+
+  EventsOn("exit_save_failed", (message) => {
+    showExitSaveError(message);
   });
 
   OnFileDrop(async (x, y, paths) => {
-    const droppedPaths = Array.from(paths || []).filter(Boolean);
+    const droppedPaths = Array.from(paths || [], (path) => String(path || "").trim()).filter(Boolean);
     if (droppedPaths.length === 0) return;
 
     clearSprayFileDropFallback();
 
-    const sprayPaths = droppedPaths.filter(isSprayImportPath);
-    const otherPaths = droppedPaths.filter((path) => !isSprayImportPath(path));
+    const inspection = await inspectDroppedFolders(droppedPaths);
+    if (!inspection) return;
+    const isSprayFile = (path) => !inspection.folders.has(path) && isSprayImportPath(path);
+    const sprayPaths = droppedPaths.filter(isSprayFile);
+    const otherPaths = droppedPaths.filter((path) => !isSprayFile(path));
     if (
       sprayPaths.length > 0 &&
       !consumeRecentDomSprayFallbackForPaths(sprayPaths)
@@ -1175,7 +1254,7 @@ function setupWailsEvents() {
       await importSprayPaths(sprayPaths, { refreshFilesKeepFilter });
     }
     if (otherPaths.length > 0) {
-      handleDropImportPaths(otherPaths, { source: "drop" });
+      await handleDropImportPaths(otherPaths, { source: "drop", inspection });
     }
   }, false);
 
@@ -1228,8 +1307,11 @@ function setupWailsEvents() {
   });
 
   // 监听Mod更新检测事件
-  EventsOn("mod_update_check_complete", () => {
+  EventsOn("mod_update_check_complete", (result, fromSetting) => {
     refreshFilesKeepFilter();
+    if (fromSetting && result?.line === getAPILineSnapshot().line) {
+      showWorkshopUpdateResult(result, { line: result.line, onRetry: runScheduledWorkshopUpdateCheck, notify: showNotification });
+    }
   });
 }
 

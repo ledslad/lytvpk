@@ -3,8 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -14,9 +12,7 @@ import (
 	"io"
 	"log"
 	"mime"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +20,6 @@ import (
 	"time"
 
 	"vpk-manager/internal/network"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 var downloadTaskSequence atomic.Uint64
@@ -73,16 +67,39 @@ func (a *App) createDownloadTask(details WorkshopFileDetails, useOptimizedIP boo
 		TotalSize:        totalSize,
 		CreatedAt:        time.Now().Format("2006-01-02 15:04:05"),
 		cancelFunc:       cancel,
+		rootDir:          rootDirectory,
 		syncDownload:     syncDownload,
 		preserveExisting: preserveExisting,
-		rootDirectory:    rootDirectory,
-		workerActive:     true,
 		serverMap:        serverMap,
 	}
 
+	a.downloadExitMu.Lock()
+	exitBlocked := a.downloadExitRequested
+	if exitBlocked {
+		cancel()
+		task.Status = "failed"
+		task.Error = "程序正在退出，无法开始新下载"
+	}
+	task.workerActive = !exitBlocked
 	taskManager.mu.Lock()
 	taskManager.tasks[taskID] = task
 	taskManager.mu.Unlock()
+	a.downloadExitMu.Unlock()
+	if exitBlocked {
+		a.emitDownloadTaskEvent("task_updated", task)
+		return taskID
+	}
+	if err := a.persistDownloadTasksNow(); err != nil {
+		log.Printf("保存下载任务记录失败: %v", err)
+		cancel()
+		taskManager.mu.Lock()
+		task.Status = "failed"
+		task.workerActive = false
+		task.Error = "无法保存下载任务记录: " + err.Error()
+		taskManager.mu.Unlock()
+		a.emitDownloadTaskEvent("task_updated", task)
+		return taskID
+	}
 
 	go a.processDownloadTask(ctx, task, details.FileUrl)
 
@@ -90,27 +107,41 @@ func (a *App) createDownloadTask(details WorkshopFileDetails, useOptimizedIP boo
 }
 
 func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downloadUrl string) {
-	rootDirectory := task.rootDirectory
-	defer func() {
-		taskManager.mu.Lock()
-		task.workerActive = false
-		taskManager.mu.Unlock()
-	}()
-
+	taskManager.mu.Lock()
+	task.workerActive = true
+	taskManager.mu.Unlock()
+	defer a.finishDownloadRun(task)
+	downloadRoot := task.rootDir
+	if downloadRoot == "" {
+		downloadRoot = a.GetRootDirectory()
+	}
 	updateStatus := func(status string, err string) {
 		if status == "failed" && task.serverMap != nil {
 			err += "；可前往 " + communityMapWebsite + "/ 手动下载。已隔离的旧图不会自动还原。"
 		}
 		taskManager.mu.Lock()
-		task.Status = status
-		task.Error = err
+		if task.Status != "pausing" && task.Status != "cancelling" && ctx.Err() == nil {
+			if status == "downloading" && task.Status == "finalizing" {
+				task.Notice = err
+			} else {
+				if status == "failed" {
+					task.Status = "failing"
+				} else {
+					task.Status = status
+				}
+				task.Error = err
+			}
+		}
 		taskManager.mu.Unlock()
-		runtime.EventsEmit(a.ctx, "task_updated", task)
+		a.emitDownloadTaskEvent("task_updated", task)
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
 	updateStatus("downloading", "")
 
-	if rootDirectory == "" {
+	if downloadRoot == "" {
 		updateStatus("failed", "Root directory not set")
 		return
 	}
@@ -124,7 +155,9 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 	var bestIP string
 	// Check global preferred IP setting
 	if task.serverMap == nil && a.GetWorkshopPreferredIP() {
+		taskManager.mu.Lock()
 		task.UseOptimizedIP = true
+		taskManager.mu.Unlock()
 	}
 
 	if task.UseOptimizedIP {
@@ -137,9 +170,12 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 		}
 		updateStatus("downloading", "")
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Ensure temp directory exists
-	tempDir := filepath.Join(rootDirectory, "temp")
+	tempDir := filepath.Join(downloadRoot, "temp")
 	if err := os.MkdirAll(tempDir, 0755); err != nil {
 		updateStatus("failed", "Failed to create temp dir: "+err.Error())
 		return
@@ -153,26 +189,46 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 			taskManager.mu.Lock()
 			task.TotalSize = totalSize
 			taskManager.mu.Unlock()
-			runtime.EventsEmit(a.ctx, "task_updated", task)
+			a.emitDownloadTaskEvent("task_updated", task)
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 
 	// Calculate optimal thread count based on file size (max 8 threads)
 	threadCount := network.CalculateThreadCount(totalSize, 8)
 
 	// Use chunked download if multiple threads are needed
-	if threadCount > 1 && totalSize > 0 {
+	taskManager.mu.RLock()
+	resumeSingle := task.transfer != nil && task.transfer.mode == "single"
+	taskManager.mu.RUnlock()
+	if !resumeSingle && threadCount > 1 && totalSize > 0 {
 		fmt.Printf("[Download] Using %d-thread download for %s (Size: %.2f MB)\n",
 			threadCount, task.Filename, float64(totalSize)/1024/1024)
 
 		finalPath, err := a.processChunkedDownload(ctx, task, downloadUrl, bestIP, totalSize, threadCount, tempDir)
 		if err != nil {
-			// Check if server does not support Range, fallback to single-thread
-			if errors.Is(err, errRangeNotSupported) {
-				fmt.Printf("[Download] Server does not support Range, falling back to single-thread download\n")
+			// Parallel chunks need a strong file identity. If unavailable,
+			// start a fresh single-connection transfer.
+			if errors.Is(err, errChunkResumeProbeNotConfirmed) {
+				// One probe cannot establish that the old complete blocks are
+				// obsolete. Keep them paused for a later explicit retry.
+				taskManager.mu.Lock()
+				if ctx.Err() == nil && task.Status != "pausing" && task.Status != "cancelling" {
+					task.Status = "pausing"
+					task.Notice = "服务器暂未确认已有分块的版本，已保留进度；稍后可再试继续"
+				}
+				taskManager.mu.Unlock()
+				return
+			} else if errors.Is(err, errRangeNotSupported) {
+				if errors.Is(err, errRangeMissingStrongETag) {
+					fmt.Printf("[Download] Range response has no strong ETag; downloading from zero with a single connection\n")
+				} else {
+					fmt.Printf("[Download] Parallel byte-range download unavailable; using a single connection\n")
+				}
 				// Continue to single-thread download below
 			} else if ctx.Err() != nil {
-				updateStatus("cancelled", "Cancelled by user")
 				return
 			} else {
 				updateStatus("failed", err.Error())
@@ -180,7 +236,10 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 			}
 		} else {
 			// Chunked download succeeded
-			targetPath := filepath.Join(rootDirectory, filepath.Base(task.Filename))
+			if !a.beginDownloadFinalizing(ctx, task) {
+				return
+			}
+			targetPath := filepath.Join(downloadRoot, filepath.Base(task.Filename))
 
 			// For direct downloads, use timestamp for uniqueness
 			if strings.HasPrefix(task.WorkshopID, "direct-") {
@@ -190,8 +249,8 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 				taskManager.mu.Lock()
 				task.Filename = newFilename
 				taskManager.mu.Unlock()
-				targetPath = filepath.Join(rootDirectory, newFilename)
-				runtime.EventsEmit(a.ctx, "task_updated", task)
+				targetPath = filepath.Join(downloadRoot, newFilename)
+				a.emitDownloadTaskEvent("task_updated", task)
 			}
 
 			if err := a.commitDownloadFile(ctx, task, finalPath, targetPath); err != nil {
@@ -199,6 +258,9 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 				updateStatus("failed", "Rename failed: "+err.Error())
 				return
 			}
+			taskManager.mu.Lock()
+			task.transfer = nil
+			taskManager.mu.Unlock()
 
 			// Download preview image
 			if !task.syncDownload {
@@ -206,7 +268,7 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 			}
 
 			// Auto extract for archives
-			a.handleArchiveExtraction(task, targetPath, updateStatus)
+			a.handleArchiveExtraction(task, targetPath, downloadRoot, updateStatus)
 
 			// Save meta file
 			if a.workshopMetaEnabled || task.syncDownload {
@@ -224,7 +286,7 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 
 			// 替换同workshopId的旧mod
 			if !task.syncDownload {
-				targetPath = a.replaceExistingMod(targetPath, task.WorkshopID, rootDirectory)
+				targetPath = a.replaceExistingMod(targetPath, task.WorkshopID, downloadRoot)
 			}
 			setDownloadTaskFilePath(task, targetPath)
 
@@ -233,138 +295,20 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 		}
 	}
 
-	// Single-thread download (fallback or small files)
-	fmt.Printf("[Download] Using single-thread download for %s\n", task.Filename)
-
-	// Generate hash for temp filename
-	hashInput := fmt.Sprintf("%s-%d", task.Filename, time.Now().UnixNano())
-	hash := md5.Sum([]byte(hashInput))
-	tempFileName := hex.EncodeToString(hash[:])
-	tempPath := filepath.Join(tempDir, tempFileName)
-
-	targetPath := filepath.Join(rootDirectory, filepath.Base(task.Filename))
-
-	out, err := os.Create(tempPath)
+	// Single-thread download (also used when the server rejects byte ranges).
+	tempPath, cd, err := a.downloadSingle(ctx, task, downloadUrl, bestIP, tempDir)
 	if err != nil {
-		updateStatus("failed", err.Error())
-		return
-	}
-
-	// Ensure cleanup on failure or cancellation
-	defer func() {
-		out.Close()
-		taskManager.mu.RLock()
-		status := task.Status
-		taskManager.mu.RUnlock()
-		if status == "failed" || status == "cancelled" {
-			os.Remove(tempPath)
-		}
-	}()
-
-	// Use a transport with timeouts and keep-alive
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second, // Increased timeout
-	}
-
-	if task.UseOptimizedIP {
-		if bestIP != "" {
-			dialer := &net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}
-			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, port, _ := net.SplitHostPort(addr)
-
-				// Check if the host matches the download URL's host
-				u, parseErr := url.Parse(downloadUrl)
-				if parseErr == nil && u.Hostname() == host {
-					return dialer.DialContext(ctx, network, net.JoinHostPort(bestIP, port))
-				}
-				return dialer.DialContext(ctx, network, addr)
-			}
-			fmt.Printf("[Download] Using optimized IP: %s for %s\n", bestIP, downloadUrl)
-		}
-	}
-
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   0, // No global timeout for large downloads
-	}
-
-	var resp *http.Response
-	var reqErr error
-	maxRetries := 3
-
-	// Retry loop
-	for i := 0; i < maxRetries; i++ {
-		// Check for cancellation before retry
-		select {
-		case <-ctx.Done():
-			updateStatus("cancelled", "Cancelled by user")
-			out.Close()
-			os.Remove(tempPath)
-			return
-		default:
-		}
-
-		if i > 0 {
-			time.Sleep(2 * time.Second)
-			fmt.Printf("[Download] Retrying task %s (%d/%d)...\n", task.ID, i+1, maxRetries)
-		}
-
-		var req *http.Request
-		req, err = http.NewRequestWithContext(ctx, "GET", downloadUrl, nil)
-		if err != nil {
+		if ctx.Err() == nil {
 			updateStatus("failed", err.Error())
-			return
 		}
-		// Updated User-Agent
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-		req.Header.Set("Referer", "https://steamcommunity.com/")
-		req.Header.Set("Accept", "*/*")
-
-		resp, reqErr = client.Do(req)
-		if reqErr == nil {
-			if resp.StatusCode == http.StatusOK {
-				break // Success
-			}
-			// If status is not OK, close body and retry if it's a server error
-			resp.Body.Close()
-			reqErr = fmt.Errorf("HTTP status: %d", resp.StatusCode)
-
-			// Don't retry on 404
-			if resp.StatusCode == http.StatusNotFound {
-				break
-			}
-		} else {
-			// Check if error is due to cancellation
-			if ctx.Err() != nil {
-				updateStatus("cancelled", "Cancelled by user")
-				out.Close()
-				os.Remove(tempPath)
-				return
-			}
-		}
-	}
-
-	if reqErr != nil {
-		updateStatus("failed", reqErr.Error())
 		return
 	}
-	defer resp.Body.Close()
+	if !a.beginDownloadFinalizing(ctx, task) {
+		return
+	}
+	targetPath := filepath.Join(downloadRoot, filepath.Base(task.Filename))
 
-	// Try to get filename from Content-Disposition
-	cd := resp.Header.Get("Content-Disposition")
+	// Prefer the filename supplied by the server for direct downloads.
 	if cd != "" {
 		if _, params, mimeErr := mime.ParseMediaType(cd); mimeErr == nil {
 			if filename, ok := params["filename"]; ok && filename != "" {
@@ -380,69 +324,24 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 				if !task.syncDownload || strings.HasPrefix(task.Filename, "unknown") {
 					taskManager.mu.Lock()
 					task.Filename = filename
-					// Also update title for direct downloads
 					if strings.HasPrefix(task.WorkshopID, "direct-") {
 						task.Title = filename
 					}
 					taskManager.mu.Unlock()
-					// Update target path
-					targetPath = filepath.Join(rootDirectory, filename)
-					runtime.EventsEmit(a.ctx, "task_updated", task)
+					targetPath = filepath.Join(downloadRoot, filename)
+					a.emitDownloadTaskEvent("task_updated", task)
 				}
 			}
 		}
 	}
-
-	// If filename is still unknown/generic, use timestamp
 	if task.Filename == "unknown.vpk" || task.Filename == "" {
 		newFilename := fmt.Sprintf("unknown_%d.vpk", time.Now().Unix())
 		taskManager.mu.Lock()
 		task.Filename = newFilename
 		taskManager.mu.Unlock()
-		targetPath = filepath.Join(rootDirectory, newFilename)
-		runtime.EventsEmit(a.ctx, "task_updated", task)
+		targetPath = filepath.Join(downloadRoot, newFilename)
+		a.emitDownloadTaskEvent("task_updated", task)
 	}
-
-	// Check Content-Type
-	contentType := resp.Header.Get("Content-Type")
-	if contentType != "" && (contentType == "text/html" || contentType == "application/json") {
-		updateStatus("failed", fmt.Sprintf("Invalid content type: %s", contentType))
-		return
-	}
-
-	// Determine total size
-	if totalSize == 0 && resp.ContentLength > 0 {
-		totalSize = resp.ContentLength
-		// Update task info
-		taskManager.mu.Lock()
-		task.TotalSize = totalSize
-		taskManager.mu.Unlock()
-		runtime.EventsEmit(a.ctx, "task_updated", task)
-	}
-
-	// Progress tracking
-	counter := &TaskWriteCounter{
-		Task:     task,
-		Ctx:      a.ctx,
-		Total:    totalSize,
-		LastTime: time.Now(),
-	}
-
-	// Use a buffer for copying to reduce syscalls and lock contention
-	// But io.Copy already uses a buffer (32KB)
-	if _, err = io.Copy(out, io.TeeReader(resp.Body, counter)); err != nil {
-		out.Close()
-		// Check if error is due to cancellation
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			updateStatus("cancelled", "Cancelled by user")
-			os.Remove(tempPath)
-		} else {
-			updateStatus("failed", err.Error())
-		}
-		return
-	}
-
-	out.Close() // Close before rename
 
 	// For direct downloads, ALWAYS use timestamp to ensure uniqueness
 	if strings.HasPrefix(task.WorkshopID, "direct-") {
@@ -456,8 +355,8 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 		// task.Title = newFilename // Keep original title for readability
 		taskManager.mu.Unlock()
 
-		targetPath = filepath.Join(rootDirectory, newFilename)
-		runtime.EventsEmit(a.ctx, "task_updated", task)
+		targetPath = filepath.Join(downloadRoot, newFilename)
+		a.emitDownloadTaskEvent("task_updated", task)
 	}
 
 	// Rename to final
@@ -465,6 +364,9 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 		updateStatus("failed", "Rename failed: "+err.Error())
 		return
 	}
+	taskManager.mu.Lock()
+	task.transfer = nil
+	taskManager.mu.Unlock()
 
 	// 尝试下载预览图作为同名文件
 	if !task.syncDownload && task.PreviewUrl != "" {
@@ -528,14 +430,14 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 
 	// 替换名workshopId的旧mod
 	if !task.syncDownload {
-		targetPath = a.replaceExistingMod(targetPath, task.WorkshopID, rootDirectory)
+		targetPath = a.replaceExistingMod(targetPath, task.WorkshopID, downloadRoot)
 	}
 
 	// 如果是直连下载且是压缩文件，自动解压
 	ext := strings.ToLower(filepath.Ext(targetPath))
 	if strings.HasPrefix(task.WorkshopID, "direct-") && (ext == ".zip" || ext == ".rar" || ext == ".7z") {
 		updateStatus("downloading", "正在解压...")
-		err := a.ExtractVPKFromArchive(targetPath, rootDirectory)
+		err := a.ExtractVPKFromArchive(targetPath, downloadRoot)
 		if err != nil {
 			// 解压失败不影响下载成功的状态，但记录错误
 			fmt.Printf("解压压缩包失败: %v\n", err)
@@ -555,7 +457,7 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 
 // replaceExistingMod 下载完成后，查找同workshopId的旧mod并替换
 // 将新文件移动到旧mod所在目录，删才旧文件及其关联文件
-func (a *App) replaceExistingMod(newFilePath string, workshopID string, rootDirectory string) string {
+func (a *App) replaceExistingMod(newFilePath string, workshopID string, downloadRoot string) string {
 	if workshopID == "" || strings.HasPrefix(workshopID, "direct-") {
 		return newFilePath
 	}
@@ -563,26 +465,27 @@ func (a *App) replaceExistingMod(newFilePath string, workshopID string, rootDire
 	var oldFilePath string
 	var oldLocation string
 
+	// The shared WorkshopID now also identifies filename/URL-only installs.
+	// Keep automatic replacement limited to the original meta-backed scope.
+	a.mu.RLock()
+	if !a.workshopMetaEnabled {
+		a.mu.RUnlock()
+		return newFilePath
+	}
 	a.vpkCache.Range(func(key, value interface{}) bool {
 		cache := value.(*VPKFileCache)
-		expectedDirectory := rootDirectory
-		switch cache.File.Location {
-		case "disabled", "workshop":
-			expectedDirectory = filepath.Join(rootDirectory, cache.File.Location)
-		case "root":
-		default:
+		if cache.MetaWorkshopID != workshopID {
 			return true
 		}
-		if !strings.EqualFold(filepath.Dir(cache.File.Path), expectedDirectory) {
-			return true
-		}
-		if cache.File.WorkshopID == workshopID && cache.File.Path != newFilePath {
+		rel, relErr := filepath.Rel(downloadRoot, cache.File.Path)
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && cache.File.WorkshopID == workshopID && cache.File.Path != newFilePath {
 			oldFilePath = cache.File.Path
 			oldLocation = cache.File.Location
 			return false
 		}
 		return true
 	})
+	a.mu.RUnlock()
 
 	if oldFilePath == "" {
 		return newFilePath
@@ -594,11 +497,11 @@ func (a *App) replaceExistingMod(newFilePath string, workshopID string, rootDire
 	var targetDir string
 	switch oldLocation {
 	case "disabled":
-		targetDir = filepath.Join(rootDirectory, "disabled")
+		targetDir = filepath.Join(downloadRoot, "disabled")
 	case "workshop":
-		targetDir = filepath.Join(rootDirectory, "workshop")
+		targetDir = filepath.Join(downloadRoot, "workshop")
 	default:
-		targetDir = rootDirectory
+		targetDir = downloadRoot
 	}
 
 	// 删才旧文件及其关联文件（.meta, 预览图）

@@ -14,6 +14,8 @@ export function setDefaultDirectory(directory) {
 // 应用状态
 export const appState = {
   allVpkFiles: [],
+  installedWorkshopIds: new Set(),
+  workshopInstallationStatus: "unknown",
   vpkFiles: [],
   primaryTags: [],
   selectedPrimaryTag: "",
@@ -24,6 +26,8 @@ export const appState = {
   currentDirectory: "",
   isLoading: false,
   showHidden: false,
+  showModPreviews: true,
+  syncProtectionRules: new Set(),
   sortType: getConfig().sortType,
   sortOrder: getConfig().sortOrder,
   loadOrderMap: new Map(),

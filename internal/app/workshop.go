@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"vpk-manager/internal/network"
 	"vpk-manager/internal/platform/protocol"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type WorkshopChild struct {
@@ -61,18 +62,20 @@ type DownloadTask struct {
 	PreviewUrl       string             `json:"preview_url"`
 	FileUrl          string             `json:"file_url"` // Added for retry
 	UseOptimizedIP   bool               `json:"use_optimized_ip"`
-	Status           string             `json:"status"` // "pending", "downloading", "completed", "failed", "cancelled"
+	Status           string             `json:"status"` // pending, downloading, pausing, paused, finalizing, completed, failed, cancelled
 	Progress         int                `json:"progress"`
 	TotalSize        int64              `json:"total_size"`
 	DownloadedSize   int64              `json:"downloaded_size"`
 	Speed            string             `json:"speed"`
 	Error            string             `json:"error"`
+	Notice           string             `json:"notice,omitempty"`
 	Description      string             `json:"description"`
 	CreatedAt        string             `json:"created_at"`
 	cancelFunc       context.CancelFunc `json:"-"`
+	transfer         *downloadTransferState
+	rootDir          string
 	syncDownload     bool
 	preserveExisting bool
-	rootDirectory    string
 	workerActive     bool
 	serverMap        *ServerSyncMap
 }
@@ -93,7 +96,7 @@ func (a *App) HasActiveDownloads() bool {
 	defer taskManager.mu.RUnlock()
 
 	for _, task := range taskManager.tasks {
-		if task.workerActive || task.Status == "downloading" || task.Status == "pending" || task.Status == "selecting_ip" {
+		if task.workerActive || task.Status == "downloading" || task.Status == "pending" || task.Status == "selecting_ip" || task.Status == "pausing" || task.Status == "cancelling" || task.Status == "paused" || task.Status == "finalizing" {
 			return true
 		}
 	}
@@ -101,38 +104,247 @@ func (a *App) HasActiveDownloads() bool {
 }
 
 // CancelDownloadTask cancels a download task
-func (a *App) CancelDownloadTask(taskID string) {
+func (a *App) CancelDownloadTask(taskID string) error {
+	a.downloadPersistMu.Lock()
 	taskManager.mu.Lock()
 	task, exists := taskManager.tasks[taskID]
-	if exists && task.cancelFunc != nil && (task.Status == "pending" || task.Status == "downloading" || task.Status == "selecting_ip") {
-		task.cancelFunc()
+	if !exists {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("download task not found")
+	}
+	var cleanupPath string
+	switch task.Status {
+	case "pending", "selecting_ip", "downloading", "pausing":
+		task.Status = "cancelling"
+		task.Speed = ""
+		if task.cancelFunc != nil {
+			task.cancelFunc()
+		}
+	case "paused":
 		task.Status = "cancelled"
 		task.Error = "Cancelled by user"
+		task.Notice = ""
+		if task.transfer != nil {
+			cleanupPath = task.transfer.tempPath
+		}
+	default:
+		status := task.Status
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("task cannot be cancelled while %s", status)
 	}
 	taskManager.mu.Unlock()
-
-	if exists {
-		runtime.EventsEmit(a.ctx, "task_updated", task)
+	// Commit the cancellation marker before deleting the partial file. On a
+	// crash between these steps, startup sees a cancelled task and cleans it.
+	if err := a.writeDownloadTaskStore(a.snapshotDownloadTasks()); err != nil {
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("保存取消状态失败: %w", err)
 	}
+	var cleanupErr error
+	if cleanupPath != "" {
+		if _, available := validPersistedDownloadRoot(task.rootDir); !available {
+			cleanupErr = fmt.Errorf("原下载目录不可用，暂存文件将在目录恢复后清理")
+		} else {
+			cleanupErr = os.Remove(cleanupPath)
+			if os.IsNotExist(cleanupErr) {
+				cleanupErr = nil
+			}
+		}
+		if cleanupErr == nil {
+			taskManager.mu.Lock()
+			task.transfer = nil
+			taskManager.mu.Unlock()
+		}
+	}
+	a.downloadPersistMu.Unlock()
+	a.emitDownloadTaskEvent("task_updated", task)
+	if cleanupErr != nil {
+		return fmt.Errorf("任务已取消，但清理暂存文件失败: %w", cleanupErr)
+	}
+	return nil
+}
+
+// PauseDownloadTask stops an active transfer. The worker publishes "paused"
+// only after all network requests and file writes have stopped.
+func (a *App) PauseDownloadTask(taskID string) error {
+	return a.pauseDownloadTask(taskID, false)
+}
+
+// ConfirmPauseDownloadTask is called only after the user accepts losing
+// progress if the active response has no reliable file identity.
+func (a *App) ConfirmPauseDownloadTask(taskID string) error {
+	return a.pauseDownloadTask(taskID, true)
+}
+
+const (
+	downloadPauseConfirmationKnown   = "DOWNLOAD_PAUSE_CONFIRMATION_REQUIRED_KNOWN"
+	downloadPauseConfirmationUnknown = "DOWNLOAD_PAUSE_CONFIRMATION_REQUIRED_UNKNOWN"
+)
+
+func pauseHasKnownUnverifiedBytes(task *DownloadTask) bool {
+	state := task.transfer
+	if state == nil || state.mode != "single" || state.validator != "" {
+		return false
+	}
+	if task.DownloadedSize > 0 {
+		return true
+	}
+	// Progress events are throttled, but a partial write may already be on disk.
+	info, err := os.Stat(state.tempPath)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func (a *App) pauseDownloadTask(taskID string, confirmed bool) error {
+	taskManager.mu.Lock()
+	task, exists := taskManager.tasks[taskID]
+	if !exists {
+		taskManager.mu.Unlock()
+		return fmt.Errorf("download task not found")
+	}
+	if task.Status != "pending" && task.Status != "selecting_ip" && task.Status != "downloading" {
+		taskManager.mu.Unlock()
+		return fmt.Errorf("task cannot be paused while %s", task.Status)
+	}
+	if !confirmed && task.Status == "downloading" &&
+		(task.transfer == nil || !validStrongDownloadETag(task.transfer.validator) ||
+			(task.transfer.mode == "single" && !task.transfer.responseConfirmed)) {
+		// An active request can write to its temp file after a progress snapshot
+		// (or even after a file-size check), so unknown validators also need
+		// consent before cancellation can discard those bytes.
+		code := downloadPauseConfirmationUnknown
+		if pauseHasKnownUnverifiedBytes(task) {
+			code = downloadPauseConfirmationKnown
+		}
+		taskManager.mu.Unlock()
+		return fmt.Errorf("%s", code)
+	}
+	task.Status = "pausing"
+	task.Speed = ""
+	if task.cancelFunc != nil {
+		task.cancelFunc()
+	}
+	taskManager.mu.Unlock()
+	a.emitDownloadTaskEvent("task_updated", task)
+	return nil
+}
+
+// ResumeDownloadTask starts a new worker only after the paused worker has exited.
+func (a *App) ResumeDownloadTask(taskID string) error {
+	a.mapSyncMu.Lock()
+	defer a.mapSyncMu.Unlock()
+	currentRoot := a.GetRootDirectory()
+	a.downloadExitMu.Lock()
+	if a.downloadExitRequested {
+		a.downloadExitMu.Unlock()
+		return fmt.Errorf("程序正在保存任务并退出，无法继续下载")
+	}
+	gateUnlocked := false
+	defer func() {
+		if !gateUnlocked {
+			a.downloadExitMu.Unlock()
+		}
+	}()
+	a.downloadPersistMu.Lock()
+	taskManager.mu.Lock()
+	task, exists := taskManager.tasks[taskID]
+	if !exists {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("download task not found")
+	}
+	if task.Status != "paused" {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("task cannot be resumed while %s", task.Status)
+	}
+	if task.rootDir == "" || currentRoot == "" || !strings.EqualFold(filepath.Clean(currentRoot), filepath.Clean(task.rootDir)) {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("请先切换到任务原来的下载目录再继续")
+	}
+	if _, available := validPersistedDownloadRoot(task.rootDir); !available {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("任务原来的下载目录当前不可用，请恢复目录后再继续")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task.cancelFunc = cancel
+	task.Status = "pending"
+	task.Error = ""
+	task.Speed = ""
+	task.Notice = ""
+	if task.transfer != nil {
+		// A saved ETag does not confirm the response to this new request yet.
+		task.transfer.responseConfirmed = false
+	}
+	if task.transfer == nil || task.transfer.validator == "" {
+		task.DownloadedSize = 0
+		task.Progress = 0
+	}
+	taskManager.mu.Unlock()
+	a.downloadPersistMu.Unlock()
+	a.downloadExitMu.Unlock()
+	gateUnlocked = true
+	a.emitDownloadTaskEvent("task_updated", task)
+	go a.processDownloadTask(ctx, task, task.FileUrl)
+	return nil
 }
 
 // RetryDownloadTask retries a failed or cancelled task
-func (a *App) RetryDownloadTask(taskID string) {
+func (a *App) RetryDownloadTask(taskID string) error {
 	a.mapSyncMu.Lock()
 	defer a.mapSyncMu.Unlock()
+	currentRoot := a.GetRootDirectory()
+	a.downloadExitMu.Lock()
+	if a.downloadExitRequested {
+		a.downloadExitMu.Unlock()
+		return fmt.Errorf("程序正在保存任务并退出，无法重试下载")
+	}
+	gateUnlocked := false
+	defer func() {
+		if !gateUnlocked {
+			a.downloadExitMu.Unlock()
+		}
+	}()
+	a.downloadPersistMu.Lock()
 	taskManager.mu.Lock()
 	task, exists := taskManager.tasks[taskID]
-	if !exists || task.workerActive || (task.Status != "failed" && task.Status != "cancelled") {
+	if !exists {
 		taskManager.mu.Unlock()
-		return
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("download task not found")
+	}
+	if task.workerActive || (task.Status != "failed" && task.Status != "cancelled") {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("task cannot be retried while %s", task.Status)
+	}
+	if task.rootDir == "" || currentRoot == "" || !strings.EqualFold(filepath.Clean(currentRoot), filepath.Clean(task.rootDir)) {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("请先切换到任务原来的下载目录再重试")
+	}
+	if _, available := validPersistedDownloadRoot(task.rootDir); !available {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("任务原来的下载目录当前不可用，请恢复目录后再重试")
+	}
+	if task.transfer != nil {
+		if err := os.Remove(task.transfer.tempPath); err != nil && !os.IsNotExist(err) {
+			taskManager.mu.Unlock()
+			a.downloadPersistMu.Unlock()
+			return fmt.Errorf("清理旧暂存文件失败: %w", err)
+		}
+		task.transfer = nil
 	}
 
 	// Reset task state
 	task.Status = "pending"
-	task.workerActive = true
 	task.Progress = 0
 	task.DownloadedSize = 0
 	task.Error = ""
+	task.Notice = ""
 	task.Speed = ""
 	task.FilePath = ""
 
@@ -140,10 +352,14 @@ func (a *App) RetryDownloadTask(taskID string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	task.cancelFunc = cancel
 	taskManager.mu.Unlock()
+	a.downloadPersistMu.Unlock()
+	a.downloadExitMu.Unlock()
+	gateUnlocked = true
 
-	runtime.EventsEmit(a.ctx, "task_updated", task)
+	a.emitDownloadTaskEvent("task_updated", task)
 
 	go a.processDownloadTask(ctx, task, task.FileUrl)
+	return nil
 }
 
 func parseFileSize(sizeStr string) int64 {
@@ -159,40 +375,7 @@ func parseFileSize(sizeStr string) int64 {
 
 // ParseWorkshopID extracts the ID from a Steam Workshop URL or a direct ID.
 func (a *App) ParseWorkshopID(workshopUrl string) (string, error) {
-	workshopUrl = strings.TrimSpace(workshopUrl)
-	if protocol.IsValidWorkshopID(workshopUrl) {
-		return workshopUrl, nil
-	}
-
-	u, err := url.Parse(workshopUrl)
-	if err != nil {
-		return "", fmt.Errorf("invalid URL")
-	}
-
-	// 只有 Steam 相关域名才提取 id 参数
-	host := strings.ToLower(u.Hostname())
-	isSteamHost := strings.HasSuffix(host, "steamcommunity.com") ||
-		strings.HasSuffix(host, "steampowered.com") ||
-		strings.HasSuffix(host, "steamworkshop.download")
-
-	if isSteamHost {
-		q := u.Query()
-		id := q.Get("id")
-		if id != "" && protocol.IsValidWorkshopID(id) {
-			return id, nil
-		}
-	}
-
-	// 回退：仅当 URL 整体看起来像 Steam 链接时才用正则匹配
-	if isSteamHost || strings.Contains(workshopUrl, "steamcommunity.com/sharedfiles") {
-		re := regexp.MustCompile(`\d+`)
-		matches := re.FindStringSubmatch(workshopUrl)
-		if len(matches) > 0 && protocol.IsValidWorkshopID(matches[0]) {
-			return matches[0], nil
-		}
-	}
-
-	return "", fmt.Errorf("could not find valid workshop ID in URL")
+	return protocol.ParseWorkshopID(workshopUrl)
 }
 
 func (a *App) parseWorkshopIDs(workshopInput string) ([]string, error) {
@@ -239,9 +422,13 @@ func (a *App) GetWorkshopDetails(workshopUrl string) ([]WorkshopFileDetails, err
 	if err != nil {
 		return nil, err
 	}
+	operation := a.captureAPIOperation()
+	ctx, cancel := context.WithTimeout(operation.ctx, workshopParseOperationTimeout)
+	defer cancel()
+	operation.ctx = ctx
 
 	payload := fmt.Sprintf(`[%s]`, id)
-	details, err := a.fetchWorkshopDetails(payload)
+	details, err := a.fetchWorkshopDetailsWithOperation(operation, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -259,9 +446,9 @@ func (a *App) GetWorkshopDetails(workshopUrl string) ([]WorkshopFileDetails, err
 
 		// Fetch details for all children
 		childPayload := "[" + strings.Join(childIDs, ",") + "]"
-		childrenDetails, err := a.fetchWorkshopDetails(childPayload)
+		childrenDetails, err := a.fetchWorkshopDetailsWithOperation(operation, childPayload)
 		if err != nil {
-			return nil, fmt.Errorf("failed to fetch children details: %v", err)
+			return nil, fmt.Errorf("获取合集子项失败: %w", err)
 		}
 
 		// If the parent item is also a valid file, include it
@@ -280,10 +467,14 @@ func (a *App) GetWorkshopDetailsGrouped(workshopInput string) (WorkshopDetailsRe
 	if err != nil {
 		return WorkshopDetailsResult{}, err
 	}
+	operation := a.captureAPIOperation()
+	ctx, cancel := context.WithTimeout(operation.ctx, workshopParseOperationTimeout)
+	defer cancel()
+	operation.ctx = ctx
 
 	groups := make([]WorkshopDetailsGroup, 0, len(rootIDs))
 	for _, rootID := range rootIDs {
-		group, err := a.getWorkshopDetailsGroup(rootID)
+		group, err := a.getWorkshopDetailsGroupWithOperation(operation, rootID)
 		if err != nil {
 			return WorkshopDetailsResult{}, fmt.Errorf("解析工坊ID %s 失败: %w", rootID, err)
 		}
@@ -294,7 +485,11 @@ func (a *App) GetWorkshopDetailsGrouped(workshopInput string) (WorkshopDetailsRe
 }
 
 func (a *App) getWorkshopDetailsGroup(rootID string) (WorkshopDetailsGroup, error) {
-	details, err := a.fetchWorkshopDetails(workshopPayload([]string{rootID}))
+	return a.getWorkshopDetailsGroupWithOperation(a.captureAPIOperation(), rootID)
+}
+
+func (a *App) getWorkshopDetailsGroupWithOperation(operation apiOperation, rootID string) (WorkshopDetailsGroup, error) {
+	details, err := a.fetchWorkshopDetailsWithOperation(operation, workshopPayload([]string{rootID}))
 	if err != nil {
 		return WorkshopDetailsGroup{}, err
 	}
@@ -314,9 +509,9 @@ func (a *App) getWorkshopDetailsGroup(rootID string) (WorkshopDetailsGroup, erro
 		}
 
 		if len(childIDs) > 0 {
-			childrenDetails, err = a.fetchWorkshopDetails(workshopPayload(childIDs))
+			childrenDetails, err = a.fetchWorkshopDetailsWithOperation(operation, workshopPayload(childIDs))
 			if err != nil {
-				return WorkshopDetailsGroup{}, fmt.Errorf("failed to fetch children details: %v", err)
+				return WorkshopDetailsGroup{}, fmt.Errorf("获取合集子项失败: %w", err)
 			}
 		}
 	}
@@ -363,34 +558,75 @@ func buildWorkshopDetailsGroup(rootID string, main WorkshopFileDetails, children
 	}
 }
 
+const (
+	workshopParseBatchSize        = 100
+	workshopParseOperationTimeout = 2 * time.Minute
+)
+
 func (a *App) fetchWorkshopDetails(payload string) ([]WorkshopFileDetails, error) {
-	return a.fetchWorkshopDetailsWithContext(context.Background(), payload)
+	return a.fetchWorkshopDetailsWithOperation(a.captureAPIOperation(), payload)
 }
 
-func (a *App) fetchWorkshopDetailsWithContext(ctx context.Context, payload string) ([]WorkshopFileDetails, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, workshopParseWorkerURL, bytes.NewBuffer([]byte(payload)))
+func (a *App) fetchWorkshopDetailsWithOperation(operation apiOperation, payload string) ([]WorkshopFileDetails, error) {
+	// Decode decimal IDs without a floating-point round trip. Send strings so
+	// JavaScript Workers also preserve every uint64 digit when reading JSON.
+	var values []json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &values); err != nil || len(values) == 0 {
+		return nil, fmt.Errorf("请输入有效的工坊 ID")
+	}
+	ids := make([]string, len(values))
+	for index, raw := range values {
+		value := string(raw)
+		if len(raw) > 0 && raw[0] == '"' {
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return nil, fmt.Errorf("请输入有效的工坊 ID")
+			}
+		}
+		for _, digit := range value {
+			if digit < '0' || digit > '9' {
+				return nil, fmt.Errorf("请输入有效的工坊 ID")
+			}
+		}
+		id, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || id == 0 {
+			return nil, fmt.Errorf("请输入有效的工坊 ID")
+		}
+		ids[index] = strconv.FormatUint(id, 10)
+	}
+	var details []WorkshopFileDetails
+	for start := 0; start < len(ids); start += workshopParseBatchSize {
+		body, err := json.Marshal(ids[start:min(start+workshopParseBatchSize, len(ids))])
+		if err != nil {
+			return nil, fmt.Errorf("无法构建工坊解析请求")
+		}
+		batch, err := a.fetchWorkshopDetailsBatch(operation, body)
+		if err != nil {
+			return nil, err
+		}
+		details = append(details, batch...)
+	}
+	return details, nil
+}
+
+func (a *App) fetchWorkshopDetailsBatch(operation apiOperation, payload []byte) ([]WorkshopFileDetails, error) {
+	req, err := http.NewRequestWithContext(operation.ctx, http.MethodPost, operation.endpoints.ParseURL, bytes.NewReader(payload))
 	if err != nil {
-		return nil, err
+		return nil, network.NewAPIRequestError(operation.line, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-
-	client := a.getWorkshopNetworkClients().parser
-	resp, err := client.Do(req)
+	req.Header.Set("User-Agent", "LytVPK")
+	resp, err := operation.clients.parser.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, network.NewAPIRequestError(operation.line, err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed with status: %d", resp.StatusCode)
+		return nil, network.NewAPIStatusError(operation.line, resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
-
 	var details []WorkshopFileDetails
 	if err := json.NewDecoder(resp.Body).Decode(&details); err != nil {
-		return nil, err
+		return nil, network.NewAPIRequestError(operation.line, err)
 	}
-
 	return details, nil
 }
 

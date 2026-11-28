@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,7 @@ type ServerMapSyncPreview struct {
 	Directory            string            `json:"directory"`
 	Missing              []ServerSyncMap   `json:"missing"`
 	Unresolved           []ServerSyncMap   `json:"unresolved"`
+	ProtectedCleanup     []ServerSyncMap   `json:"protected_cleanup"`
 	Cleanup              []ServerSyncLocal `json:"cleanup"`
 	Replacements         []ServerSyncLocal `json:"replacements"`
 	Present              int               `json:"present"`
@@ -333,7 +335,15 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 		// Resource parts often have no missions/chapter metadata. The explicit
 		// per-file deletion record, not VPK content classification, proves scope.
 		name := strings.ToLower(file.Name)
-		if !plan.AllowlistEnabled && !protectedLocal[name] && !serverProtectedLocal[name] && syncFileRemoved(file, manifest) {
+		if !plan.AllowlistEnabled && syncFileRemoved(file, manifest) {
+			if protectedLocal[name] || serverProtectedLocal[name] {
+				reason := "本机保护白名单已保留此文件"
+				if serverProtectedLocal[name] {
+					reason = "服务器同步保护名单已保留此文件"
+				}
+				plan.ProtectedCleanup = append(plan.ProtectedCleanup, ServerSyncMap{ID: file.Name, Title: file.Title, SourceProblem: reason})
+				continue
+			}
 			if file.Title == "" {
 				// A title is display metadata. An unreadable VPK can still be
 				// identified by its exact filename or Workshop ID.
@@ -396,7 +406,38 @@ func (a *App) makeSyncPlan(serverDownloadOnly, verifyMapContents bool) (serverMa
 	if err != nil {
 		return serverMapSyncPlan{}, err
 	}
-	return buildSyncPlanWithProtection(server, root, manifest, local, serverDownloadOnly, verifyMapContents, a.GetServerMapSyncProtectedFiles()), nil
+	protected := a.GetServerMapSyncProtectedFiles()
+	resolveSyncProtectedLocalIDs(root, local, manifest, protected)
+	return buildSyncPlanWithProtection(server, root, manifest, local, serverDownloadOnly, verifyMapContents, protected), nil
+}
+
+func resolveSyncProtectedLocalIDs(root string, local []ServerSyncLocal, manifest serverSyncManifest, localRules []string) {
+	if !slices.ContainsFunc(localRules, protocol.IsValidWorkshopID) && !slices.ContainsFunc(manifest.ProtectionRules, protocol.IsValidWorkshopID) {
+		return
+	}
+	affectedNames := make(map[string]bool, len(manifest.Maps)+len(manifest.Items))
+	for _, remote := range manifest.Maps {
+		affectedNames[strings.ToLower(remote.ID)+".vpk"] = true
+	}
+	for _, removed := range manifest.Items {
+		if removed.Status == "removed" && !removed.HasErrors {
+			affectedNames[strings.ToLower(removed.ID)+".vpk"] = true
+		}
+	}
+	for index := range local {
+		file := &local[index]
+		if file.WorkshopID != "" || !affectedNames[strings.ToLower(file.Name)] {
+			continue
+		}
+		info, err := parser.ReadVPKAddonInfo(filepath.Join(root, file.Name))
+		if err == nil {
+			id, _ := protocol.ParseWorkshopID(info.AddonURL0)
+			if syncFileProtected(localRules, file.Name, id) || syncFileProtected(manifest.ProtectionRules, file.Name, id) {
+				file.WorkshopID = id
+				file.Title = defaultString(file.Title, strings.TrimSpace(info.Title))
+			}
+		}
+	}
 }
 
 func (a *App) PreviewServerMapSync(serverDownloadOnly, verifyMapContents bool) (ServerMapSyncPreview, error) {
@@ -436,58 +477,42 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 	if a.mapSyncPlan == nil || a.mapSyncPlan.ID != planID || time.Since(a.mapSyncPlan.Created) > 10*time.Minute {
 		return result, errors.New("预览已过期，请重新预览")
 	}
-	plan, err := a.makeSyncPlan(a.mapSyncPlan.ServerDownloadOnly, a.mapSyncPlan.VerifyMapContents)
-	if err != nil {
-		return result, err
-	}
-	if plan.ID != planID {
-		return result, errors.New("服务器清单或本机文件已改变，请重新预览后执行")
-	}
+	plan := *a.mapSyncPlan
 	cleanup = cleanup && !plan.AllowlistEnabled
 	if err := requireServerMapSyncConfirmation(plan, confirmed); err != nil {
 		return result, err
 	}
-	if len(plan.Replacements) > 0 && a.HasActiveDownloads() {
-		return result, errors.New("下载进行中，请等待完成后替换网站地图")
+	if ((cleanup && len(plan.Cleanup) > 0) || len(plan.Replacements) > 0) && a.HasActiveDownloads() {
+		return result, errors.New("有正在下载的任务，未执行清理，请等待完成后重试")
 	}
-	// Validate all missing files before any moves; downloading uses the existing queue.
-	details := []WorkshopFileDetails{}
-	seen := map[string]bool{}
+	workshopMaps := make([]ServerSyncMap, 0, len(plan.Missing))
+	seen := make(map[string]bool)
 	for _, remote := range plan.Missing {
-		if remote.DownloadURL != "" {
-			continue
-		}
-		if seen[remote.WorkshopID] {
+		if remote.DownloadURL != "" || seen[remote.WorkshopID] {
 			continue
 		}
 		seen[remote.WorkshopID] = true
-		group, err := a.GetWorkshopDetailsGrouped(remote.WorkshopID)
-		if err != nil {
-			return result, fmt.Errorf("解析缺图 %s 失败: %w", remote.Title, err)
+		if a.hasQueuedMapDownload(remote.WorkshopID, plan.Directory) {
+			result.AlreadyQueued++
+			continue
 		}
-		found := false
-		for _, item := range group.Groups {
-			if item.Main.PublishedFileId == remote.WorkshopID && item.Main.Result == 1 && item.Main.FileUrl != "" && strings.EqualFold(filepath.Ext(item.Main.Filename), ".vpk") {
-				details = append(details, item.Main)
-				found = true
-				break
-			}
-		}
-		if !found {
-			return result, fmt.Errorf("缺图 %s 暂无可用 VPK 下载，未执行清理", remote.Title)
-		}
+		workshopMaps = append(workshopMaps, remote)
 	}
-	if len(details) > 0 {
-		// Workshop lookups can take minutes. Recheck the preview before moving files.
-		latest, err := a.makeSyncPlan(plan.ServerDownloadOnly, plan.VerifyMapContents)
-		if err != nil {
-			return result, err
-		}
-		if latest.ID != planID {
-			return result, errors.New("解析期间地图清单或本机文件发生变化，请重新预览")
-		}
+	details, err := a.resolveSyncWorkshopDownloads(workshopMaps)
+	if err != nil {
+		return result, err
 	}
-	if (cleanup || len(plan.Replacements) > 0) && a.HasActiveDownloads() {
+	// Check current remote rules and local fingerprints once, after resolving
+	// Workshop URLs, so the validation still precedes any filesystem changes.
+	latest, err := a.makeSyncPlan(plan.ServerDownloadOnly, plan.VerifyMapContents)
+	if err != nil {
+		return result, err
+	}
+	if latest.ID != planID {
+		return result, errors.New("服务器清单或本机文件已改变，请重新预览后执行")
+	}
+	plan = latest
+	if ((cleanup && len(plan.Cleanup) > 0) || len(plan.Replacements) > 0) && a.HasActiveDownloads() {
 		return result, errors.New("有正在下载的任务，未执行清理，请等待完成后重试")
 	}
 	if a.GetRootDirectory() != plan.Directory {
@@ -514,7 +539,7 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 		if remote.DownloadURL == "" {
 			continue
 		}
-		if a.hasQueuedServerMap(remote) {
+		if a.hasQueuedMapDownload(serverMapTaskID(remote), plan.Directory) {
 			result.AlreadyQueued++
 			continue
 		}
@@ -522,14 +547,7 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 		result.Queued++
 	}
 	for _, item := range details {
-		active := false
-		for _, task := range a.GetDownloadTasks() {
-			if task.WorkshopID == item.PublishedFileId && (task.workerActive || task.Status == "pending" || task.Status == "downloading" || task.Status == "selecting_ip") {
-				active = true
-				break
-			}
-		}
-		if active {
+		if a.hasQueuedMapDownload(item.PublishedFileId, plan.Directory) {
 			result.AlreadyQueued++
 			continue
 		}
@@ -538,6 +556,40 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 	}
 	a.mapSyncPlan = nil
 	return result, nil
+}
+
+func (a *App) resolveSyncWorkshopDownloads(maps []ServerSyncMap) ([]WorkshopFileDetails, error) {
+	if len(maps) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(maps))
+	for _, remote := range maps {
+		ids = append(ids, remote.WorkshopID)
+	}
+	operation := a.captureAPIOperation()
+	ctx, cancel := context.WithTimeout(operation.ctx, workshopParseOperationTimeout)
+	defer cancel()
+	operation.ctx = ctx
+	items, err := a.fetchWorkshopDetailsWithOperation(operation, workshopPayload(ids))
+	if err != nil {
+		return nil, fmt.Errorf("解析工坊缺图失败: %w", err)
+	}
+	byID := make(map[string]WorkshopFileDetails, len(items))
+	for _, raw := range items {
+		item := prepareWorkshopDetail(raw)
+		if isDownloadableWorkshopDetail(item) && strings.EqualFold(filepath.Ext(item.Filename), ".vpk") {
+			byID[item.PublishedFileId] = item
+		}
+	}
+	details := make([]WorkshopFileDetails, 0, len(maps))
+	for _, remote := range maps {
+		item, ok := byID[remote.WorkshopID]
+		if !ok {
+			return nil, fmt.Errorf("缺图 %s 暂无可用 VPK 下载，未执行清理", defaultString(remote.Title, remote.WorkshopID))
+		}
+		details = append(details, item)
+	}
+	return details, nil
 }
 
 // moveSyncFileNoReplace works within one volume and never overwrites a file
@@ -601,77 +653,6 @@ func quarantineSyncMaps(root string, files []ServerSyncLocal) (string, int, erro
 		moved = append(moved, name)
 	}
 	return dir, len(files), nil
-}
-
-func (a *App) RestoreLastServerMapSync() (int, error) {
-	a.mapSyncMu.Lock()
-	defer a.mapSyncMu.Unlock()
-	syncFinalizeMu.Lock()
-	defer syncFinalizeMu.Unlock()
-	if a.HasActiveDownloads() {
-		return 0, errors.New("下载进行中，请等待完成或取消并停止任务后再恢复")
-	}
-	root := a.GetRootDirectory()
-	if root == "" {
-		return 0, errors.New("请先选择本机 addons 目录")
-	}
-	disabled, err := os.Lstat(filepath.Join(root, "disabled"))
-	if err != nil || !disabled.IsDir() || disabled.Mode()&os.ModeSymlink != 0 {
-		return 0, errors.New("没有可用的普通隔离目录")
-	}
-	dirs, err := filepath.Glob(filepath.Join(root, "disabled", "server-sync-*"))
-	if err != nil {
-		return 0, err
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(dirs)))
-	for _, dir := range dirs {
-		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, "restore.json"))
-		if err != nil {
-			continue
-		}
-		var names []string
-		if json.Unmarshal(data, &names) != nil {
-			continue
-		}
-		pending := []string{}
-		for _, name := range names {
-			if filepath.Base(name) != name || name == "." || name == ".." {
-				return 0, errors.New("恢复记录包含无效文件名")
-			}
-			info, err := os.Lstat(filepath.Join(dir, name))
-			if os.IsNotExist(err) {
-				continue
-			}
-			if err != nil {
-				return 0, err
-			}
-			if !info.Mode().IsRegular() {
-				return 0, errors.New("隔离文件不是普通文件")
-			}
-			if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
-				return 0, fmt.Errorf("%s 已存在，不覆盖；请先处理冲突", name)
-			}
-			pending = append(pending, name)
-		}
-		if len(pending) == 0 {
-			continue
-		}
-		count := 0
-		for _, name := range pending {
-			if err := moveSyncFileNoReplace(filepath.Join(dir, name), filepath.Join(root, name)); err != nil {
-				return count, err
-			}
-			if strings.EqualFold(filepath.Ext(name), ".vpk") {
-				count++
-			}
-		}
-		return count, nil
-	}
-	return 0, errors.New("当前目录没有可恢复的同步隔离文件")
 }
 
 type CommunityServerStatus struct {

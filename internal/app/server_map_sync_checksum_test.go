@@ -38,7 +38,7 @@ func TestServerMapContentVerificationReplacesSameSizeAndRejectsWrongDownload(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := &DownloadTask{serverMap: &remote, Filename: filename, TotalSize: remote.Size, rootDirectory: root}
+	task := &DownloadTask{serverMap: &remote, Filename: filename, TotalSize: remote.Size, rootDir: root}
 	if _, err := finalizeSyncDownload(task, filepath.Join(backup, filename)); err == nil {
 		t.Fatal("same-size VPK with wrong digest was accepted")
 	}

@@ -46,9 +46,12 @@ go test ./...
 wails build
 ```
 
+`wails build` 在 Windows 上的默认产物为 `build/bin/lytvpk.exe`。自动发布流程通过 `-o "LytVPK 求生工具箱.exe"` 指定发布文件名，ZIP 包内使用该名称。
+
 在受限环境中，`wails build` 可能因为权限问题失败，需要在本机正常权限下重新验证。
 
 ## 上游合并记录
 
 - 上游项目：[LaoYutang/lytvpk](https://github.com/LaoYutang/lytvpk)。
 - 2026-10-24 合入上游提交 [`b56d50631ba7563568e7be71942ade2b4c6f22b3`](https://github.com/LaoYutang/lytvpk/commit/b56d50631ba7563568e7be71942ade2b4c6f22b3)，并保留本版本的服务器地图同步和两服快捷连接功能。
+- 2026-11-29 合入上游 [`14e289c9`](https://github.com/LaoYutang/lytvpk/commit/14e289c90d78faee57b5db9660bb5cb1f6b65e06)。下载任务恢复后继续使用原下载目录及同步保护规则。

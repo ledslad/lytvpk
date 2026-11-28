@@ -32,11 +32,11 @@ internal/parser/
 
 ## 约定
 
-- **解析流程**: `ParseVPKFile()` → `DetermineVPKType()` → `ExtractVPKResources()` → 专门 Parser
+- **解析流程**: `ParseVPKFile()` 识别内容类型、读取 addoninfo，再调用对应类型的 Parser。
 - **mission 解析**: `map_parser.go` 只做本项目结构转换和模式名翻译，底层解析复用 `l4d2-manager-next/pkg/vpkmission`
-- **单次遍历优化**: `ExtractVPKResources()` 同时提取预览图和 addoninfo，不重复读取 archive
+- **预览图按需读取**: `ReadVPKPreview()` 为可见缩略图或用户点开的原图单独读取图片。
 - **标签格式**: 文件名中 `[_][标签1,标签2] 实际文件名.vpk`，`_` 前缀表隐藏
-- **预览图查找**: 三级策略 archive → filesystem → addoninfo 占位图
+- **预览图查找**: 优先同名图片，再查找 VPK 内的 addonimage.jpg 和其他图片。
 
 ## 反模式
 

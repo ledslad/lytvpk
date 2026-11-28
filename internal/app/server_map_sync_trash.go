@@ -10,17 +10,29 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"vpk-manager/internal/parser"
 )
 
+type ServerMapSyncTrashEntry struct {
+	Batch      string `json:"batch"`
+	Name       string `json:"name"`
+	Title      string `json:"title,omitempty"`
+	Size       int64  `json:"size"`
+	FolderDate string `json:"folder_date,omitempty"`
+}
+
 type ServerMapSyncTrashPreview struct {
-	ID             string   `json:"id"`
-	Directory      string   `json:"directory"`
-	Maps           int      `json:"maps"`
-	Files          int      `json:"files"`
-	Bytes          int64    `json:"bytes"`
-	Batches        int      `json:"batches"`
-	Skipped        int      `json:"skipped"`
-	SkippedReasons []string `json:"skipped_reasons"`
+	ID             string                    `json:"id"`
+	Directory      string                    `json:"directory"`
+	Maps           int                       `json:"maps"`
+	Files          int                       `json:"files"`
+	Bytes          int64                     `json:"bytes"`
+	Batches        int                       `json:"batches"`
+	Skipped        int                       `json:"skipped"`
+	SkippedReasons []string                  `json:"skipped_reasons"`
+	Entries        []ServerMapSyncTrashEntry `json:"entries"`
 }
 
 type ServerMapSyncTrashResult struct {
@@ -165,8 +177,122 @@ func (a *App) PreviewServerMapSyncTrash() (ServerMapSyncTrashPreview, error) {
 	defer a.mapSyncMu.Unlock()
 	syncFinalizeMu.Lock()
 	defer syncFinalizeMu.Unlock()
-	preview, _, err := scanSyncTrash(a.GetRootDirectory())
-	return preview, err
+	preview, batches, err := scanSyncTrash(a.GetRootDirectory())
+	if err != nil {
+		return preview, err
+	}
+	preview.Entries = []ServerMapSyncTrashEntry{}
+	for i := len(batches) - 1; i >= 0; i-- {
+		batch := batches[i]
+		var date string
+		if key := strings.TrimPrefix(batch.Name, "server-sync-"); len(key) >= len("20060102-150405") {
+			if parsed, err := time.ParseInLocation("20060102-150405", key[:len("20060102-150405")], time.Local); err == nil {
+				date = parsed.Format(time.RFC3339)
+			}
+		}
+		for _, file := range batch.Files {
+			if !strings.EqualFold(filepath.Ext(file.Name), ".vpk") {
+				continue
+			}
+			entry := ServerMapSyncTrashEntry{Batch: batch.Name, Name: file.Name, Size: file.Size, FolderDate: date}
+			path := filepath.Join(preview.Directory, "disabled", batch.Name, file.Name)
+			if meta, err := LoadWorkshopMeta(path); err == nil && meta != nil {
+				entry.Title = strings.TrimSpace(meta.Title)
+			}
+			if entry.Title == "" {
+				if info, err := parser.ReadVPKAddonInfo(path); err == nil {
+					entry.Title = strings.TrimSpace(info.Title)
+				}
+			}
+			preview.Entries = append(preview.Entries, entry)
+		}
+	}
+	return preview, nil
+}
+
+func (a *App) RestoreServerMapSyncTrashEntry(previewID, batchName, filename string) (int, error) {
+	if filename == "" {
+		return 0, errors.New("请选择要恢复的 VPK")
+	}
+	return a.restoreServerMapSyncTrash(previewID, batchName, filename, false)
+}
+
+func (a *App) RestoreServerMapSyncTrashBatch(previewID, batchName string) (int, error) {
+	return a.restoreServerMapSyncTrash(previewID, batchName, "", false)
+}
+
+func (a *App) RestoreLastServerMapSync() (int, error) {
+	return a.restoreServerMapSyncTrash("", "", "", true)
+}
+
+func (a *App) restoreServerMapSyncTrash(previewID, batchName, filename string, latest bool) (int, error) {
+	a.mapSyncMu.Lock()
+	defer a.mapSyncMu.Unlock()
+	syncFinalizeMu.Lock()
+	defer syncFinalizeMu.Unlock()
+	if a.HasActiveDownloads() {
+		return 0, errors.New("下载进行中，请等待完成或取消并停止任务后再恢复")
+	}
+	preview, batches, err := scanSyncTrash(a.GetRootDirectory())
+	if err != nil {
+		return 0, err
+	}
+	if !latest && (previewID == "" || preview.ID != previewID) {
+		return 0, errors.New("本机目录或回收站内容已改变，请刷新回收站")
+	}
+	for i := len(batches) - 1; i >= 0; i-- {
+		batch := batches[i]
+		if !latest && batch.Name != batchName {
+			continue
+		}
+		var files []ServerSyncLocal
+		maps := make(map[string]bool)
+		for _, file := range batch.Files {
+			if strings.EqualFold(filepath.Ext(file.Name), ".vpk") && (filename == "" || file.Name == filename) {
+				maps[strings.TrimSuffix(file.Name, filepath.Ext(file.Name))] = true
+			}
+		}
+		if len(maps) == 0 {
+			continue
+		}
+		for _, file := range batch.Files {
+			if file.Name != "restore.json" && maps[strings.TrimSuffix(file.Name, filepath.Ext(file.Name))] {
+				files = append(files, file)
+			}
+		}
+		a.mapSyncPlan = nil
+		return restoreSyncTrashFiles(preview.Directory, batch.Name, files)
+	}
+	return 0, errors.New("没有找到可恢复的同步隔离文件")
+}
+
+func restoreSyncTrashFiles(root, batch string, files []ServerSyncLocal) (int, error) {
+	dir := filepath.Join(root, "disabled", batch)
+	for _, file := range files {
+		if _, err := os.Lstat(filepath.Join(root, file.Name)); err == nil {
+			return 0, fmt.Errorf("%s 已存在，请先处理同名文件", file.Name)
+		} else if !os.IsNotExist(err) {
+			return 0, err
+		}
+		info, err := os.Lstat(filepath.Join(dir, file.Name))
+		if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size || info.ModTime().UnixNano() != file.Modified {
+			return 0, fmt.Errorf("回收文件 %s 已改变，请刷新回收站", file.Name)
+		}
+	}
+	count := 0
+	for index, file := range files {
+		if err := moveSyncFileNoReplace(filepath.Join(dir, file.Name), filepath.Join(root, file.Name)); err != nil {
+			var rollback error
+			for _, moved := range files[:index] {
+				rollback = errors.Join(rollback, moveSyncFileNoReplace(filepath.Join(root, moved.Name), filepath.Join(dir, moved.Name)))
+			}
+			return 0, errors.Join(err, rollback)
+		}
+		if strings.EqualFold(filepath.Ext(file.Name), ".vpk") {
+			count++
+		}
+	}
+	return count, nil
 }
 
 // Delete individual recorded files, never recursively remove disabled or a

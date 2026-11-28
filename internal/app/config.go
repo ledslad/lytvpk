@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -15,12 +16,10 @@ import (
 
 	"vpk-manager/internal/network"
 	"vpk-manager/internal/serveraddress"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const (
-	configMigrationVersion       = 5
+	configMigrationVersion       = 6
 	localStorageMigrationVersion = 2
 )
 
@@ -63,6 +62,9 @@ func (a *App) ensureConfigPaths() {
 }
 
 func (a *App) loadConfig() {
+	defer func() {
+		network.GlobalIPSelector.SetAPILine(network.APILine(a.GetAPILine()))
+	}()
 	a.ensureConfigPaths()
 	if _, err := os.Stat(a.configPath); os.IsNotExist(err) {
 		return
@@ -81,6 +83,12 @@ func (a *App) loadConfig() {
 	}
 
 	a.mu.Lock()
+	line, lineErr := network.NormalizeAPILine(config.APILine)
+	if lineErr != nil {
+		log.Printf("读取 API 线路配置失败，使用主线路")
+		line = network.APILinePrimary
+	}
+	a.apiLine = line
 	a.modRotationConfig = config.ModRotationConfig
 	if config.WorkshopDNS != nil {
 		if dnsConfig, err := normalizeWorkshopDNSConfig(*config.WorkshopDNS); err == nil {
@@ -120,6 +128,7 @@ func (a *App) loadConfig() {
 	if config.DisplayMode != "" {
 		a.displayMode = config.DisplayMode
 	}
+	a.serverDisplayMode = normalizeServerDisplayMode(config.ServerDisplayMode)
 	a.sortType, a.sortOrder = normalizeFileSort(config.SortType, config.SortOrder)
 	if config.FilterLayoutMode != "" {
 		a.filterLayoutMode = config.FilterLayoutMode
@@ -191,6 +200,7 @@ func (a *App) snapshotConfigLocked() ConfigFile {
 	}
 
 	return ConfigFile{
+		APILine:                        string(a.apiLineLocked()),
 		WorkshopDNS:                    &dnsConfig,
 		ModRotationConfig:              a.modRotationConfig,
 		WorkshopPreferredIP:            &preferredIP,
@@ -206,6 +216,7 @@ func (a *App) snapshotConfigLocked() ConfigFile {
 		SavedDirectories:               cloneSavedDirectories(a.savedDirectories),
 		LastActiveDirectory:            a.lastActiveDirectory,
 		DisplayMode:                    defaultString(a.displayMode, "list"),
+		ServerDisplayMode:              normalizeServerDisplayMode(a.serverDisplayMode),
 		SortType:                       sortType,
 		SortOrder:                      sortOrder,
 		FilterLayoutMode:               defaultString(a.filterLayoutMode, "compact"),
@@ -226,7 +237,7 @@ func (a *App) snapshotConfigLocked() ConfigFile {
 func (a *App) writeConfigFile(config ConfigFile) error {
 	a.configWriteMu.Lock()
 	defer a.configWriteMu.Unlock()
-	// A snapshot may predate a DNS change. Always retain the active DNS setting.
+	// A snapshot may predate a network setting change. Retain the active values.
 	a.mu.RLock()
 	dnsConfig := a.workshopDNSConfig
 	if dnsConfig.Mode == "" {
@@ -235,6 +246,10 @@ func (a *App) writeConfigFile(config ConfigFile) error {
 	config.WorkshopDNS = &dnsConfig
 	config.MapSyncProtectedFiles = append([]string{}, a.mapSyncProtectedFiles...)
 	config.MapSyncProtectionDetails = maps.Clone(a.mapSyncProtectionDetails)
+	config.APILine = string(a.apiLineLocked())
+	preferredIP, fixedIP := a.workshopPreferredIP, a.workshopFixedIP
+	config.WorkshopPreferredIP = &preferredIP
+	config.WorkshopFixedIP = &fixedIP
 	if config.MigrationVersion < a.migrationVersion {
 		config.MigrationVersion = a.migrationVersion
 	}
@@ -296,6 +311,7 @@ func (a *App) SaveAppConfig(config ConfigFile) error {
 	a.savedDirectories = cloneSavedDirectories(config.SavedDirectories)
 	a.lastActiveDirectory = config.LastActiveDirectory
 	a.displayMode = defaultString(config.DisplayMode, "list")
+	a.serverDisplayMode = normalizeServerDisplayMode(config.ServerDisplayMode)
 	a.sortType, a.sortOrder = normalizeFileSort(config.SortType, config.SortOrder)
 	a.filterLayoutMode = defaultString(config.FilterLayoutMode, "compact")
 	if config.BoxSelectionEnabled != nil {
@@ -324,6 +340,13 @@ func (a *App) SaveAppConfig(config ConfigFile) error {
 	a.mu.Unlock()
 
 	return a.writeConfigFile(a.snapshotConfig())
+}
+
+func normalizeServerDisplayMode(mode string) string {
+	if mode == "card" {
+		return "card"
+	}
+	return "list"
 }
 
 func normalizeFileSort(sortType, sortOrder string) (string, string) {
@@ -523,27 +546,11 @@ func (a *App) SaveWorkshopWatchLaterStorage(storage WorkshopWatchLaterStorage) e
 // so we can call the runtime methods
 
 func (a *App) SetWorkshopPreferredIP(enabled bool) {
-	a.mu.Lock()
-	a.workshopPreferredIP = enabled
-	fixedIP := a.workshopFixedIP
-	a.mu.Unlock()
-
-	// 保存配置
-	a.saveConfig()
-
-	// 如果开启，立即触发一次IP优选（如果尚未优选）
-	if enabled {
-		runtime.EventsEmit(a.ctx, "ip_selection_start", nil)
-		go func() {
-			if fixedIP != "" {
-				network.GlobalIPSelector.SetFixedIP(fixedIP)
-			} else {
-				// 使用一个典型的工坊图片域名来测试
-				// 实际上 IPSelector 目前是硬编码了获取 IP 的逻辑，这里只需要触发一下
-				network.GlobalIPSelector.GetBestIP("https://steamuserimages-a.akamaihd.net/ugc/test")
-			}
-			runtime.EventsEmit(a.ctx, "ip_selection_end", nil)
-		}()
+	if err := a.saveWorkshopIPSettings(func(settings WorkshopIPSettings) WorkshopIPSettings {
+		settings.Enabled = enabled
+		return settings
+	}, workshopIPSelectionOnEnable, network.GlobalIPSelector); err != nil {
+		log.Printf("保存优选 IP 设置失败: %v", err)
 	}
 }
 
@@ -556,6 +563,8 @@ func (a *App) GetWorkshopPreferredIP() bool {
 
 // SetWorkshopMetaEnabled 开启/关闭工坊meta信息存储
 func (a *App) SetWorkshopMetaEnabled(enabled bool) {
+	a.vpkScanMu.Lock()
+	defer a.vpkScanMu.Unlock()
 	a.mu.Lock()
 	a.workshopMetaEnabled = enabled
 	a.mu.Unlock()
@@ -564,10 +573,9 @@ func (a *App) SetWorkshopMetaEnabled(enabled bool) {
 	a.saveConfig()
 
 	// 清空缓存，确保下次扫描应用新规则
-	a.vpkCache.Range(func(key, value interface{}) bool {
-		a.vpkCache.Delete(key)
-		return true
-	})
+	a.mu.Lock()
+	a.vpkCache.Clear()
+	a.mu.Unlock()
 }
 
 // GetWorkshopMetaEnabled 获取当前是否开启工坊meta信息存储
@@ -594,17 +602,27 @@ func (a *App) GetCurrentBestIPOption() IPOption {
 
 // GetWorkshopIPOptions 获取可手动选择的工坊IP列表
 func (a *App) GetWorkshopIPOptions() []IPOption {
-	return network.GetSteamCDNIPOptions()
+	a.mu.RLock()
+	ctx := a.ctx
+	a.mu.RUnlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Only an explicit candidate-list read retries a previous failed load.
+	// Background IP selection continues to reuse its existing candidates.
+	network.GlobalIPSelector.InvalidateFailedIPOptions()
+	options, _ := network.GetSteamCDNIPOptionsContext(ctx)
+	return options
 }
 
 // SetWorkshopFixedIP 设置工坊固定IP（留空则使用自动优选）
 func (a *App) SetWorkshopFixedIP(ip string) {
-	a.mu.Lock()
-	a.workshopFixedIP = ip
-	a.mu.Unlock()
-
-	network.GlobalIPSelector.SetFixedIP(ip)
-	a.saveConfig()
+	if err := a.saveWorkshopIPSettings(func(settings WorkshopIPSettings) WorkshopIPSettings {
+		settings.FixedIP = ip
+		return settings
+	}, workshopIPSelectionNone, network.GlobalIPSelector); err != nil {
+		log.Printf("保存固定 IP 设置失败: %v", err)
+	}
 }
 
 // GetWorkshopFixedIP 获取当前设置的固定IP
@@ -641,7 +659,7 @@ func (a *App) SetWorkshopUpdateCheckEnabled(enabled bool) {
 
 	// 如果开启，立即触发一次检测
 	if enabled && metaEnabled {
-		go a.CheckModUpdates()
+		go a.runModUpdateCheck(true)
 	}
 }
 

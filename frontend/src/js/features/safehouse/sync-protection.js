@@ -27,17 +27,11 @@ function ruleLabel(rule) {
   return /^\d+$/.test(rule) ? "按工坊 ID" : "按文件名";
 }
 
-export function createSyncProtectionPanel(services, icon, onChange) {
+export function createSyncProtectionPanel(services, onChange) {
   const panel = node("section", "safehouse-sync-protection");
-  const toggle = button("本机保护白名单", togglePanel, "safehouse-protection-toggle");
-  toggle.prepend(icon);
-  toggle.setAttribute("aria-expanded", "false");
-  toggle.setAttribute("aria-controls", "safehouse-sync-protected-files");
 
   const body = node("div", "safehouse-protection-body");
-  body.id = "safehouse-sync-protected-files";
-  body.hidden = true;
-  const help = node("p", "safehouse-protection-help", "从任何服务器同步时，LytVPK 会跳过名单中模组的下载、替换和旧图清理。可填工坊 ID 或 VPK 文件名（可省略 .vpk）。");
+  const help = node("p", "safehouse-protection-help", "同步时跳过这些 MOD 的下载、替换和清理。VPK 文件名可省略 .vpk。");
 
   const search = field("搜索保护名单", "搜索已保护条目");
   search.classList.add("safehouse-protection-search");
@@ -84,7 +78,7 @@ export function createSyncProtectionPanel(services, icon, onChange) {
   const savedList = node("div", "safehouse-protection-saved");
   savedList.append(search, list, empty, footer);
   body.append(help, form, choices, feedback, savedList);
-  panel.append(toggle, body);
+  panel.append(body);
 
   let rules = [];
   let details = {};
@@ -147,10 +141,8 @@ export function createSyncProtectionPanel(services, icon, onChange) {
     position.textContent = `${page} / ${pages}`;
   }
 
-  async function togglePanel() {
-    body.hidden = !body.hidden;
-    toggle.setAttribute("aria-expanded", String(!body.hidden));
-    if (body.hidden || pending) return;
+  async function refresh() {
+    if (pending) return;
     localFiles.replaceChildren();
     for (const file of services.getLocalProtectionFiles?.() ?? []) {
       const option = node("option");
@@ -239,7 +231,7 @@ export function createSyncProtectionPanel(services, icon, onChange) {
     } else {
       delete details[rule.toLowerCase()];
     }
-    onChange();
+    onChange(rules);
   }
 
   async function perform(action) {
@@ -262,5 +254,5 @@ export function createSyncProtectionPanel(services, icon, onChange) {
   }
 
   render();
-  return panel;
+  return { panel, refresh };
 }

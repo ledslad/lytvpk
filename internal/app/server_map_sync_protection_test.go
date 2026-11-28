@@ -29,6 +29,9 @@ func TestLocalSyncProtectionCoversCleanupDownloadsAndAllReplacements(t *testing.
 		if len(plan.Cleanup) != 0 || len(plan.Replacements) != 0 || len(plan.Missing) != 1 || plan.Missing[0].ID != "fresh" || len(plan.Unresolved) != 2 {
 			t.Fatalf("verify=%v unsafe plan: %+v", verify, plan.ServerMapSyncPreview)
 		}
+		if len(plan.ProtectedCleanup) != 1 || plan.ProtectedCleanup[0].ID != "old.vpk" || plan.ProtectedCleanup[0].SourceProblem != "本机保护白名单已保留此文件" {
+			t.Fatalf("protected cleanup preview: %+v", plan.ProtectedCleanup)
+		}
 	}
 	manifest.AllowlistEnabled = true
 	for _, verify := range []bool{false, true} {
@@ -36,6 +39,23 @@ func TestLocalSyncProtectionCoversCleanupDownloadsAndAllReplacements(t *testing.
 		if len(plan.Cleanup) != 0 || len(plan.Replacements) != 0 || len(plan.Missing) != 1 || plan.Missing[0].ID != "fresh" || !plan.AllowlistEnabled {
 			t.Fatalf("verify=%v unsafe server allowlist plan: %+v", verify, plan.ServerMapSyncPreview)
 		}
+	}
+}
+
+func TestSyncWorkshopDownloadsResolveInOneRequest(t *testing.T) {
+	a := &App{}
+	calls := 0
+	a.getWorkshopNetworkClients().parser.Transport = workshopRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls++
+		var ids []string
+		if err := json.NewDecoder(request.Body).Decode(&ids); err != nil || !reflect.DeepEqual(ids, []string{"123", "456"}) {
+			t.Errorf("request IDs: %v, %v", ids, err)
+		}
+		return workshopJSONResponse(request, `[{"publishedfileid":"456","result":1,"filename":"second.vpk","file_url":"https://example.test/second"},{"publishedfileid":"123","result":1,"filename":"first.vpk","file_url":"https://example.test/first"}]`), nil
+	})
+	details, err := a.resolveSyncWorkshopDownloads([]ServerSyncMap{{WorkshopID: "123"}, {WorkshopID: "456"}})
+	if err != nil || calls != 1 || len(details) != 2 || details[0].Filename != "first.vpk" || details[1].Filename != "second.vpk" {
+		t.Fatalf("calls=%d, details=%+v, err=%v", calls, details, err)
 	}
 }
 
@@ -64,7 +84,7 @@ func TestLocalSyncProtectionPersistsAndStopsQueuedDownload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	task := &DownloadTask{Filename: "Personal.vpk", rootDirectory: root, TotalSize: int64(len("queued download")), syncDownload: true}
+	task := &DownloadTask{Filename: "Personal.vpk", rootDir: root, TotalSize: int64(len("queued download")), syncDownload: true}
 	if err := restarted.commitDownloadFile(context.Background(), task, temp, dest); err == nil {
 		t.Fatal("protected download installed")
 	}

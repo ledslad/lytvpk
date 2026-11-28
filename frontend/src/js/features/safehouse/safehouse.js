@@ -1,7 +1,7 @@
 import "../../../css/app/community-sync.css";
 import {
   ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-  PreviewServerMapSync, StartServerMapSync, RestoreLastServerMapSync,
+  PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashBatch, RestoreServerMapSyncTrashEntry,
   PreviewServerMapSyncTrash, ClearServerMapSyncTrash,
   GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
   PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,
@@ -12,14 +12,19 @@ import { switchAppPage } from "../../core/ui-shell.js";
 import { mountSafehouseView } from "./safehouse-view.js";
 import { showConfirmModal } from "../modals/confirm.js";
 import { appState } from "../state.js";
+import { renderFileList } from "../file-list/render.js";
 
 export function mountSafehousePage() {
   return mountSafehouseView(document.getElementById("safehouse-page-content"), {
     ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-    PreviewServerMapSync, StartServerMapSync, RestoreLastServerMapSync,
+    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashBatch, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
     GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
     PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,
+    onProtectionChanged: (rules) => {
+      appState.syncProtectionRules = new Set(rules.map((rule) => rule.toLowerCase()));
+      renderFileList();
+    },
     getLocalProtectionFiles: () => appState.vpkFiles.filter((file) => file.location === "root"),
     BrowserOpenURL, getConfig, saveConfig, switchAppPage,
   });

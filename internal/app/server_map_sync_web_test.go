@@ -7,6 +7,31 @@ import (
 	"testing"
 )
 
+func TestPausedMapDownloadRemainsQueuedForItsDirectory(t *testing.T) {
+	a := &App{}
+	root := t.TempDir()
+	otherRoot := t.TempDir()
+	for _, workshopID := range []string{"123456789", serverMapTaskID(ServerSyncMap{ID: "local-map"})} {
+		t.Run(workshopID, func(t *testing.T) {
+			id := "paused-sync-test-" + workshopID
+			taskManager.mu.Lock()
+			taskManager.tasks[id] = &DownloadTask{ID: id, WorkshopID: workshopID, Status: "paused", rootDir: root}
+			taskManager.mu.Unlock()
+			t.Cleanup(func() {
+				taskManager.mu.Lock()
+				delete(taskManager.tasks, id)
+				taskManager.mu.Unlock()
+			})
+			if !a.hasQueuedMapDownload(workshopID, root) {
+				t.Fatal("paused map should still be queued for the original directory")
+			}
+			if a.hasQueuedMapDownload(workshopID, otherRoot) {
+				t.Fatal("paused map should not block syncing to a different directory")
+			}
+		})
+	}
+}
+
 func TestServerMapCatalogRejectsToolsAmbiguousSourcesAndSizeMismatch(t *testing.T) {
 	for _, mode := range []string{"ok", "tool", "duplicate", "wrong-path", "external", "size", "id", "duplicate-map"} {
 		t.Run(mode, func(t *testing.T) {
@@ -113,7 +138,7 @@ func TestServerMapDownloadPreservesNameAndRejectsInvalidContentWithoutRestoringO
 	}
 	stat, _ := os.Stat(temporary)
 	remote := &ServerSyncMap{ID: "Broken hand", Size: stat.Size()}
-	task := &DownloadTask{serverMap: remote, Filename: name, TotalSize: stat.Size(), rootDirectory: root}
+	task := &DownloadTask{serverMap: remote, Filename: name, TotalSize: stat.Size(), rootDir: root}
 	if _, err := finalizeSyncDownload(task, temporary); err == nil {
 		t.Fatal("HTML was installed")
 	}

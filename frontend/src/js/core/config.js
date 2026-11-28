@@ -1,3 +1,4 @@
+import { normalizeAPILine, setAPILineState } from "./api-line.js";
 import {
   GetAppConfig,
   GetConfigMigrationVersion,
@@ -15,6 +16,7 @@ const LEGACY_STORAGE_KEYS = {
 };
 
 const DEFAULT_CONFIG = {
+  apiLine: "primary",
   modRotationConfig: {
     enableCharacters: false,
     enableWeapons: false,
@@ -30,6 +32,7 @@ const DEFAULT_CONFIG = {
   savedDirectories: [],
   lastActiveDirectory: "",
   displayMode: "list",
+  serverDisplayMode: "list",
   sortType: "name",
   sortOrder: "asc",
   filterLayoutMode: "compact",
@@ -78,6 +81,7 @@ export async function migrateLegacyLocalStorageIfNeeded() {
 export async function initConfig() {
   const config = await GetAppConfig();
   configCache = normalizeConfig(config);
+  setAPILineState(configCache.apiLine);
   return getConfig();
 }
 
@@ -91,6 +95,14 @@ export function saveConfig(config) {
   configCache = normalizeConfig({
     ...configCache,
     ...config,
+    // Network cards publish their confirmed values through updateConfigCache.
+    // An older general-preference snapshot must not restore any network value.
+    apiLine: configCache.apiLine,
+    workshopDNS: configCache.workshopDNS,
+    workshopPreferredIP: configCache.workshopPreferredIP,
+    workshopFixedIP: configCache.workshopFixedIP,
+    // Server view changes use their own setter; old preference snapshots cannot undo them.
+    serverDisplayMode: configCache.serverDisplayMode,
   });
   const savePromise = SaveAppConfig(configCache);
   savePromise.catch((error) => {
@@ -104,6 +116,7 @@ export function updateConfigCache(patch) {
     ...configCache,
     ...patch,
   });
+  setAPILineState(configCache.apiLine);
   return getConfig();
 }
 
@@ -112,6 +125,7 @@ function normalizeConfig(config = {}) {
     ...DEFAULT_CONFIG,
     ...config,
   };
+  next.apiLine = normalizeAPILine(next.apiLine);
 
   next.modRotationConfig = {
     ...DEFAULT_CONFIG.modRotationConfig,
@@ -126,6 +140,7 @@ function normalizeConfig(config = {}) {
     : [];
   next.displayMode = next.displayMode || DEFAULT_CONFIG.displayMode;
   next.mapSyncServer = next.mapSyncServer || DEFAULT_CONFIG.mapSyncServer;
+  next.serverDisplayMode = next.serverDisplayMode === "card" ? "card" : "list";
   next.sortType = ["name", "date", "loadOrder"].includes(next.sortType)
     ? next.sortType
     : DEFAULT_CONFIG.sortType;

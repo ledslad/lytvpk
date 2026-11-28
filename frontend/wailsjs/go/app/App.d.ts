@@ -33,6 +33,8 @@ export function ClearServerMapSyncTrash(arg1:string):Promise<app.ServerMapSyncTr
 
 export function ClearWorkshopHistory():Promise<void>;
 
+export function ConfirmPauseDownloadTask(arg1:string):Promise<void>;
+
 export function ConnectToServer(arg1:string):Promise<void>;
 
 export function CreateSnapshot(arg1:string,arg2:string):Promise<app.SnapshotSummary>;
@@ -83,6 +85,12 @@ export function FetchWorkshopList(arg1:app.WorkshopQueryOptions):Promise<app.Wor
 
 export function ForceExit():Promise<void>;
 
+export function ForceExitWithPauseLossAccepted(arg1:boolean):Promise<void>;
+
+export function GetAPILine():Promise<string>;
+
+export function GetAPILineStatus():Promise<app.APILineStatus>;
+
 export function GetAddonListOrder():Promise<Array<string>>;
 
 export function GetAddonListOrderInfo():Promise<app.AddonListOrderInfo>;
@@ -98,6 +106,8 @@ export function GetConfigMigrationVersion():Promise<number>;
 export function GetCurrentBestIP():Promise<string>;
 
 export function GetCurrentBestIPOption():Promise<network.IPOption>;
+
+export function GetDownloadExitRisk():Promise<app.DownloadExitRisk>;
 
 export function GetDownloadTasks():Promise<Array<app.DownloadTask>>;
 
@@ -133,6 +143,8 @@ export function GetSnapshotDirectory():Promise<string>;
 
 export function GetVPKFiles():Promise<Array<parser.VPKFile>>;
 
+export function GetVPKListThumbnail(arg1:string):Promise<string>;
+
 export function GetVPKLoadOrder(arg1:string):Promise<number>;
 
 export function GetVPKPreviewImage(arg1:string):Promise<string>;
@@ -151,6 +163,8 @@ export function GetWorkshopHistory():Promise<app.WorkshopHistoryStorage>;
 
 export function GetWorkshopIPOptions():Promise<Array<network.IPOption>>;
 
+export function GetWorkshopIPSettings():Promise<app.WorkshopIPSettings>;
+
 export function GetWorkshopMetaEnabled():Promise<boolean>;
 
 export function GetWorkshopPreferredIP():Promise<boolean>;
@@ -167,6 +181,8 @@ export function GetWorkshopWatchLaterStorage():Promise<app.WorkshopWatchLaterSto
 
 export function HandleFileDrop(arg1:Array<string>):Promise<app.DropImportResult>;
 
+export function HandlePlannedFileDrop(arg1:Array<app.DropImportRequest>,arg2:string):Promise<app.DropImportResult>;
+
 export function HandleProtocolURL(arg1:string):Promise<void>;
 
 export function HasActiveDownloads():Promise<boolean>;
@@ -176,6 +192,8 @@ export function HasActivePanelUploads():Promise<boolean>;
 export function HasWorkshopTranslateCustomAPIKey():Promise<boolean>;
 
 export function HotReloadPanelMaps(arg1:string):Promise<app.PanelMapHotReloadResult>;
+
+export function InspectDroppedFolders(arg1:Array<string>):Promise<app.DropFolderInspection>;
 
 export function InstallSprayVPK(arg1:app.SprayInstallRequest):Promise<app.SprayInstallResult>;
 
@@ -213,6 +231,8 @@ export function ParseMDMPFile(arg1:string):Promise<minidump.Report>;
 
 export function ParseWorkshopID(arg1:string):Promise<string>;
 
+export function PauseDownloadTask(arg1:string):Promise<void>;
+
 export function PreviewServerMapSync(arg1:boolean,arg2:boolean):Promise<app.ServerMapSyncPreview>;
 
 export function PreviewServerMapSyncProtection(arg1:string):Promise<Array<app.ServerMapSyncProtectionCandidate>>;
@@ -232,6 +252,12 @@ export function RestartPanelServer(arg1:string):Promise<string>;
 export function RestoreLastServerMapSync():Promise<number>;
 
 export function RestoreProblemModScan():Promise<app.ProblemModScanSession>;
+
+export function RestoreServerMapSyncTrashBatch(arg1:string,arg2:string):Promise<number>;
+
+export function RestoreServerMapSyncTrashEntry(arg1:string,arg2:string,arg3:string):Promise<number>;
+
+export function ResumeDownloadTask(arg1:string):Promise<void>;
 
 export function RetryDownloadTask(arg1:string):Promise<void>;
 
@@ -269,6 +295,8 @@ export function SelectVPKUnpackOutputDirectory():Promise<string>;
 
 export function SendPanelRconCommand(arg1:string,arg2:string):Promise<string>;
 
+export function SetAPILine(arg1:string):Promise<void>;
+
 export function SetAddonListOrder(arg1:Array<string>):Promise<void>;
 
 export function SetModRotation(arg1:app.RotationConfig):Promise<void>;
@@ -290,6 +318,8 @@ export function SetWorkshopBrowserTarget(arg1:string):Promise<void>;
 export function SetWorkshopDNSConfig(arg1:app.WorkshopDNSConfig):Promise<void>;
 
 export function SetWorkshopFixedIP(arg1:string):Promise<void>;
+
+export function SetWorkshopIPSettings(arg1:app.WorkshopIPSettings):Promise<void>;
 
 export function SetWorkshopMetaEnabled(arg1:boolean):Promise<void>;
 
