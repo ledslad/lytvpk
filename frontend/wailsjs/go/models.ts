@@ -534,6 +534,28 @@ export namespace app {
 		}
 	}
 	
+	export class ExistingWorkshopFile {
+	    workshop_id: string;
+	    name: string;
+	    path: string;
+	    location: string;
+	    size: number;
+	    enabled: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new ExistingWorkshopFile(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.workshop_id = source["workshop_id"];
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.location = source["location"];
+	        this.size = source["size"];
+	        this.enabled = source["enabled"];
+	    }
+	}
 	export class LocalStorageMigrationPayload {
 	    config: string;
 	    theme: string;
@@ -2033,6 +2055,8 @@ export namespace app {
 	    publishedfileid: string;
 	    title: string;
 	    preview_url: string;
+	    thumbnail_url?: string;
+	    thumbnail_limited?: boolean;
 	    creator: string;
 	    file_type: number;
 	    views: number;
@@ -2049,6 +2073,8 @@ export namespace app {
 	        this.publishedfileid = source["publishedfileid"];
 	        this.title = source["title"];
 	        this.preview_url = source["preview_url"];
+	        this.thumbnail_url = source["thumbnail_url"];
+	        this.thumbnail_limited = source["thumbnail_limited"];
 	        this.creator = source["creator"];
 	        this.file_type = source["file_type"];
 	        this.views = source["views"];

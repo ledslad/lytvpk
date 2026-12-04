@@ -1,6 +1,7 @@
 import { switchAppPage } from "../../core/ui-shell.js";
 import { appendInstalledBadge } from "../workshop/installed.js";
 import { showError, showNotification, showInfo } from "../../core/toast.js";
+import { showConfirmModal } from "../modals/confirm.js";
 import { getConfig } from "../../core/config.js";
 import { getAPILineSnapshot, isCurrentAPILine, subscribeAPILineChange } from "../../core/api-line.js";
 import { escapeHtml } from "../../core/utils.js";
@@ -18,6 +19,7 @@ import {
 import {
   GetWorkshopDetailsGrouped,
   StartDownloadTask,
+  CheckWorkshopExists,
   IsSelectingIP,
 } from "../../../../wailsjs/go/app/App";
 
@@ -45,6 +47,7 @@ let parseButtonContent = null;
 let workshopParseErrorVisible = false;
 const parseInputBindings = new WeakSet();
 const submittingButtons = new WeakSet();
+let pendingDuplicatePrompt = Promise.resolve();
 const workshopCache = new Map();
 const CACHE_DURATION = 3600 * 1000;
 const LAST_PROTOCOL_DOWNLOAD_KEY = "lytvpk:lastProtocolDownloadResult";
@@ -733,6 +736,7 @@ async function startDownloadItemsWithReport(items, successMessage, button) {
   const startedTasks = [];
   const failedItems = [];
   let lastError;
+  let cancelledCount = 0;
 
   try {
     let waitingNoticeShown = false;
@@ -746,6 +750,26 @@ async function startDownloadItemsWithReport(items, successMessage, button) {
 
     for (const details of downloadableItems) {
       try {
+        const existing = await CheckWorkshopExists(details.publishedfileid);
+        if (existing) {
+          const state = { root: "启用中", disabled: "已禁用", workshop: "工坊目录" }[existing.location];
+          const prompt = pendingDuplicatePrompt.then(() => new Promise((resolve) => {
+            showConfirmModal(
+              `地图已存在：${existing.name}`,
+              `工坊 ID ${details.publishedfileid}\n文件名：${existing.name}\n状态：${state}\n大小：${formatBytes(existing.size)}\n\n是否继续下载？`,
+              () => resolve(true),
+              false,
+              "",
+              () => resolve(false),
+            );
+          }));
+          pendingDuplicatePrompt = prompt.catch(() => {});
+          const confirmed = await prompt;
+          if (!confirmed) {
+            cancelledCount++;
+            continue;
+          }
+        }
         const taskId = await StartDownloadTask(details, useOptimizedIP);
         if (!taskId) throw new Error("未返回下载任务编号");
         startedTasks.push({ task_id: taskId, ...compactDownloadItem(details) });
@@ -770,7 +794,7 @@ async function startDownloadItemsWithReport(items, successMessage, button) {
   const successCount = startedTasks.length;
   if (successCount > 0) {
     if (successMessage) {
-    const failedCount = downloadableItems.length - successCount;
+    const failedCount = failedItems.length;
     showInfo(
       failedCount > 0
         ? `已添加 ${successCount} 个任务，${failedCount} 个任务添加失败`
@@ -780,7 +804,7 @@ async function startDownloadItemsWithReport(items, successMessage, button) {
     );
     }
     refreshTaskList();
-  } else {
+  } else if (cancelledCount !== downloadableItems.length) {
     showError(lastError ? "添加任务失败: " + lastError : "添加任务失败");
   }
 

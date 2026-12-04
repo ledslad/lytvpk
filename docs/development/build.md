@@ -55,3 +55,4 @@ wails build
 - 上游项目：[LaoYutang/lytvpk](https://github.com/LaoYutang/lytvpk)。
 - 2026-10-24 合入上游提交 [`b56d50631ba7563568e7be71942ade2b4c6f22b3`](https://github.com/LaoYutang/lytvpk/commit/b56d50631ba7563568e7be71942ade2b4c6f22b3)，并保留本版本的服务器地图同步和两服快捷连接功能。
 - 2026-11-29 合入上游 [`14e289c9`](https://github.com/LaoYutang/lytvpk/commit/14e289c90d78faee57b5db9660bb5cb1f6b65e06)。下载任务恢复后继续使用原下载目录及同步保护规则。
+- 2026-12-04 合入上游 [`95cc7883`](https://github.com/LaoYutang/lytvpk/commit/95cc78834fef12e14e1fb913df46dac6090111c8)，让工坊列表按需使用合适尺寸的封面缩略图。

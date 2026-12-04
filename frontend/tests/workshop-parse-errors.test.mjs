@@ -16,7 +16,7 @@ const imports = {
     "selectDownloadsTab", "captureDownloadOrigin", "beginDownloadSubmission",
     "notifyDownloadTaskCreated", "finishDownloadSubmission", "cancelDownloadFeedback",
   ],
-  "../../../../wailsjs/go/app/App": ["GetWorkshopDetailsGrouped", "StartDownloadTask", "IsSelectingIP"],
+  "../../../../wailsjs/go/app/App": ["GetWorkshopDetailsGrouped", "StartDownloadTask", "CheckWorkshopExists", "IsSelectingIP"],
 };
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -99,6 +99,7 @@ test.beforeEach(() => {
     finishDownloadSubmission() {},
     cancelDownloadFeedback() {},
     GetWorkshopDetailsGrouped: async (input) => { calls.requests.push(input); throw new Error("request failed"); },
+    CheckWorkshopExists: async () => null,
     StartDownloadTask: async () => "unused",
     IsSelectingIP: async () => false,
     // Exercise the modal's lifecycle and callbacks independently of the shared

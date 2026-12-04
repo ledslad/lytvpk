@@ -24,6 +24,61 @@ import (
 
 var downloadTaskSequence atomic.Uint64
 
+type ExistingWorkshopFile struct {
+	WorkshopID string `json:"workshop_id"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Location   string `json:"location"`
+	Size       int64  `json:"size"`
+	Enabled    bool   `json:"enabled"`
+}
+
+// CheckWorkshopExists 检查指定 workshop ID 是否已存在
+func (a *App) CheckWorkshopExists(workshopID string) *ExistingWorkshopFile {
+	if workshopID == "" || strings.HasPrefix(workshopID, "direct-") {
+		return nil
+	}
+
+	rootDirectory := a.GetRootDirectory()
+	var existing *ExistingWorkshopFile
+	if rootDirectory == "" {
+		return nil
+	}
+
+	a.vpkCache.Range(func(key, value interface{}) bool {
+		cache := value.(*VPKFileCache)
+		expectedDirectory := rootDirectory
+		switch cache.File.Location {
+		case "disabled", "workshop":
+			expectedDirectory = filepath.Join(rootDirectory, cache.File.Location)
+		case "root":
+		default:
+			return true
+		}
+		if !strings.EqualFold(filepath.Dir(cache.File.Path), expectedDirectory) {
+			return true
+		}
+		if cache.File.WorkshopID == workshopID {
+			info, err := os.Stat(cache.File.Path)
+			if err != nil || !info.Mode().IsRegular() {
+				return true
+			}
+			existing = &ExistingWorkshopFile{
+				WorkshopID: cache.File.WorkshopID,
+				Name:       cache.File.Name,
+				Path:       cache.File.Path,
+				Location:   cache.File.Location,
+				Size:       info.Size(),
+				Enabled:    cache.File.Enabled,
+			}
+			return false
+		}
+		return true
+	})
+
+	return existing
+}
+
 func (a *App) StartDownloadTask(details WorkshopFileDetails, useOptimizedIP bool) string {
 	a.mapSyncMu.Lock()
 	defer a.mapSyncMu.Unlock()

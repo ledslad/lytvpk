@@ -38,6 +38,10 @@ export function CheckUpdate() {
   return window['go']['app']['App']['CheckUpdate']();
 }
 
+export function CheckWorkshopExists(arg1) {
+  return window['go']['app']['App']['CheckWorkshopExists'](arg1);
+}
+
 export function ClearCompletedPanelMapUploads() {
   return window['go']['app']['App']['ClearCompletedPanelMapUploads']();
 }

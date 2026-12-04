@@ -23,6 +23,8 @@ export function CheckModUpdates():Promise<app.UpdateCheckResult>;
 
 export function CheckUpdate():Promise<app.UpdateInfo>;
 
+export function CheckWorkshopExists(arg1:string):Promise<app.ExistingWorkshopFile>;
+
 export function ClearCompletedPanelMapUploads():Promise<void>;
 
 export function ClearCompletedTasks():Promise<void>;

@@ -17,7 +17,7 @@ const importNames = {
     "notifyDownloadTaskCreated", "finishDownloadSubmission", "cancelDownloadFeedback",
   ],
   "../../../../wailsjs/go/app/App": [
-    "GetWorkshopDetailsGrouped", "StartDownloadTask", "IsSelectingIP",
+    "GetWorkshopDetailsGrouped", "StartDownloadTask", "CheckWorkshopExists", "IsSelectingIP",
   ],
 };
 
@@ -109,6 +109,7 @@ test.beforeEach(() => {
     finishDownloadSubmission: (context) => calls.finished.push(context),
     cancelDownloadFeedback() {},
     GetWorkshopDetailsGrouped: async () => ({ groups: [] }),
+    CheckWorkshopExists: async () => null,
     StartDownloadTask: async (details, optimized) => {
       calls.tasks.push({ details, optimized });
       return `task-${calls.tasks.length}`;
@@ -257,6 +258,26 @@ test("first created task is announced before the rest of a batch finishes and re
   assert.equal(calls.created[0].context, calls.created[1].context);
   assert.equal(input("workshop-result").classList.contains("hidden"), false);
   assert.equal(input("workshop-result").childNodes.length, 2);
+});
+
+test("installed Workshop files wait for confirmation and cancel without a failed task", async () => {
+  applyWorkshopGroups([group("999993")]);
+  globalThis.__workshopFlowTest.CheckWorkshopExists = async () => ({
+    name: "campaign.vpk", location: "disabled", size: 1024,
+  });
+  const pending = downloadWorkshopFile();
+  await settle();
+  assert.equal(calls.tasks.length, 0);
+  assert.match(input("confirm-message").textContent, /campaign\.vpk[\s\S]*已禁用/);
+  input("confirm-cancel-btn").onclick();
+  assert.equal(await pending, 0);
+  assert.deepEqual(calls.errors, []);
+
+  const confirmed = downloadWorkshopFile();
+  await settle();
+  await input("confirm-ok-btn").onclick();
+  assert.equal(await confirmed, 1);
+  assert.equal(calls.tasks[0].details.publishedfileid, "999993");
 });
 
 test("partially accepted batches report counts and only accepted task IDs trigger feedback", async (t) => {
