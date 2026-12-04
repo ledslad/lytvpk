@@ -255,6 +255,8 @@ export function RestoreLastServerMapSync():Promise<number>;
 
 export function RestoreProblemModScan():Promise<app.ProblemModScanSession>;
 
+export function RestoreServerMapSyncTrashAll(arg1:string):Promise<app.ServerMapSyncTrashRestoreResult>;
+
 export function RestoreServerMapSyncTrashBatch(arg1:string,arg2:string):Promise<number>;
 
 export function RestoreServerMapSyncTrashEntry(arg1:string,arg2:string,arg3:string):Promise<number>;

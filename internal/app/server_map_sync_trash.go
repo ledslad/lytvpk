@@ -41,6 +41,11 @@ type ServerMapSyncTrashResult struct {
 	Errors []string `json:"errors"`
 }
 
+type ServerMapSyncTrashRestoreResult struct {
+	Restored int      `json:"restored"`
+	Errors   []string `json:"errors"`
+}
+
 type syncTrashBatch struct {
 	Name     string
 	Manifest string
@@ -221,6 +226,46 @@ func (a *App) RestoreServerMapSyncTrashBatch(previewID, batchName string) (int, 
 	return a.restoreServerMapSyncTrash(previewID, batchName, "", false)
 }
 
+// RestoreServerMapSyncTrashAll restores newer copies first and keeps any map
+// with a destination conflict in the recycle bin, together with its sidecars.
+func (a *App) RestoreServerMapSyncTrashAll(previewID string) (ServerMapSyncTrashRestoreResult, error) {
+	a.mapSyncMu.Lock()
+	defer a.mapSyncMu.Unlock()
+	syncFinalizeMu.Lock()
+	defer syncFinalizeMu.Unlock()
+	result := ServerMapSyncTrashRestoreResult{Errors: []string{}}
+	preview, batches, err := a.previewSyncTrashRestore(previewID, false)
+	if err != nil {
+		return result, err
+	}
+	a.mapSyncPlan = nil
+	for i := len(batches) - 1; i >= 0; i-- {
+		batch := batches[i]
+		filesByBase := make(map[string][]ServerSyncLocal)
+		for _, file := range batch.Files {
+			if file.Name == "restore.json" {
+				continue
+			}
+			base := strings.TrimSuffix(file.Name, filepath.Ext(file.Name))
+			filesByBase[base] = append(filesByBase[base], file)
+		}
+		for _, file := range batch.Files {
+			ext := filepath.Ext(file.Name)
+			if !strings.EqualFold(ext, ".vpk") {
+				continue
+			}
+			base := strings.TrimSuffix(file.Name, ext)
+			count, err := restoreSyncTrashFiles(preview.Directory, batch.Name, filesByBase[base])
+			if err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("%s：%v", file.Name, err))
+				continue
+			}
+			result.Restored += count
+		}
+	}
+	return result, nil
+}
+
 func (a *App) RestoreLastServerMapSync() (int, error) {
 	return a.restoreServerMapSyncTrash("", "", "", true)
 }
@@ -230,15 +275,9 @@ func (a *App) restoreServerMapSyncTrash(previewID, batchName, filename string, l
 	defer a.mapSyncMu.Unlock()
 	syncFinalizeMu.Lock()
 	defer syncFinalizeMu.Unlock()
-	if a.HasActiveDownloads() {
-		return 0, errors.New("下载进行中，请等待完成或取消并停止任务后再恢复")
-	}
-	preview, batches, err := scanSyncTrash(a.GetRootDirectory())
+	preview, batches, err := a.previewSyncTrashRestore(previewID, latest)
 	if err != nil {
 		return 0, err
-	}
-	if !latest && (previewID == "" || preview.ID != previewID) {
-		return 0, errors.New("本机目录或回收站内容已改变，请刷新回收站")
 	}
 	for i := len(batches) - 1; i >= 0; i-- {
 		batch := batches[i]
@@ -264,6 +303,21 @@ func (a *App) restoreServerMapSyncTrash(previewID, batchName, filename string, l
 		return restoreSyncTrashFiles(preview.Directory, batch.Name, files)
 	}
 	return 0, errors.New("没有找到可恢复的同步隔离文件")
+}
+
+// Callers hold mapSyncMu and syncFinalizeMu across preview validation and restore.
+func (a *App) previewSyncTrashRestore(previewID string, latest bool) (ServerMapSyncTrashPreview, []syncTrashBatch, error) {
+	if a.HasActiveDownloads() {
+		return ServerMapSyncTrashPreview{}, nil, errors.New("下载进行中，请等待完成或取消并停止任务后再恢复")
+	}
+	preview, batches, err := scanSyncTrash(a.GetRootDirectory())
+	if err != nil {
+		return preview, nil, err
+	}
+	if !latest && (previewID == "" || preview.ID != previewID) {
+		return preview, nil, errors.New("本机目录或回收站内容已改变，请刷新回收站")
+	}
+	return preview, batches, nil
 }
 
 func restoreSyncTrashFiles(root, batch string, files []ServerSyncLocal) (int, error) {

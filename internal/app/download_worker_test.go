@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type blockEOFReader struct {
@@ -143,5 +145,37 @@ func TestDownloadBlockCancellation(t *testing.T) {
 	}
 	if info, err := file.Stat(); err != nil || info.Size() != 0 {
 		t.Fatalf("file=%v error=%v", info, err)
+	}
+}
+
+func TestSingleDownloadCancelsStalledResponseBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		_, _ = io.WriteString(w, "first")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var received strings.Builder
+	err = copySingleDownloadBody(ctx, cancel, &received, resp.Body, io.Discard, 30*time.Millisecond)
+	if !errors.Is(err, errSingleDownloadStalled) || received.String() != "first" {
+		t.Fatalf("data=%q, error=%v", received.String(), err)
+	}
+	if t.Context().Err() != nil {
+		t.Fatal("stall must not cancel the parent task context")
 	}
 }

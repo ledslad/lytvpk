@@ -1,7 +1,7 @@
 import "../../../css/app/community-sync.css";
 import {
   ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-  PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashBatch, RestoreServerMapSyncTrashEntry,
+  PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
   PreviewServerMapSyncTrash, ClearServerMapSyncTrash,
   GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
   PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,
@@ -17,7 +17,7 @@ import { renderFileList } from "../file-list/render.js";
 export function mountSafehousePage() {
   return mountSafehouseView(document.getElementById("safehouse-page-content"), {
     ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashBatch, RestoreServerMapSyncTrashEntry,
+    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
     GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
     PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,

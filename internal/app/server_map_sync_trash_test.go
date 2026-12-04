@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -252,6 +254,66 @@ func TestSyncDoesNotTreatManuallyDisabledPartsAsRecycleBin(t *testing.T) {
 	for _, name := range []string{"123456782.vpk", "123456782.meta", "123456782.png"} {
 		if _, err := os.Stat(filepath.Join(disabled, name)); err != nil {
 			t.Fatal("manual file removed", name, err)
+		}
+	}
+}
+
+func TestSyncTrashRestoresAllBatchesAndPreservesConflicts(t *testing.T) {
+	root := t.TempDir()
+	older := filepath.Join(root, "disabled", "server-sync-20261201-000000-old")
+	newer := filepath.Join(root, "disabled", "server-sync-20261202-000000-new")
+	for _, fixture := range []struct {
+		dir   string
+		files map[string]string
+	}{
+		{older, map[string]string{"old.vpk": "old map", "shared.vpk": "older", "shared.meta": "old meta"}},
+		{newer, map[string]string{"shared.vpk": "newer", "shared.meta": "new meta", "blocked.vpk": "quarantined", "blocked.png": "keep cover"}},
+	} {
+		if err := os.MkdirAll(fixture.dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(fixture.files))
+		for name, data := range fixture.files {
+			names = append(names, name)
+			if err := os.WriteFile(filepath.Join(fixture.dir, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record, err := json.Marshal(names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fixture.dir, "restore.json"), record, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "blocked.vpk"), []byte("installed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{rootDir: root}
+	preview, err := a.PreviewServerMapSyncTrash()
+	if err != nil || preview.Maps != 4 {
+		t.Fatalf("preview=%+v, err=%v", preview, err)
+	}
+	if _, err := a.RestoreServerMapSyncTrashAll("stale"); err == nil {
+		t.Fatal("stale preview accepted")
+	}
+	result, err := a.RestoreServerMapSyncTrashAll(preview.ID)
+	if err != nil || result.Restored != 2 || len(result.Errors) != 2 || !strings.Contains(strings.Join(result.Errors, " "), "已存在") {
+		t.Fatalf("result=%+v, err=%v", result, err)
+	}
+	for path, expected := range map[string]string{
+		filepath.Join(root, "old.vpk"):      "old map",
+		filepath.Join(root, "shared.vpk"):   "newer",
+		filepath.Join(root, "shared.meta"):  "new meta",
+		filepath.Join(root, "blocked.vpk"):  "installed",
+		filepath.Join(older, "shared.vpk"):  "older",
+		filepath.Join(older, "shared.meta"): "old meta",
+		filepath.Join(newer, "blocked.png"): "keep cover",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != expected {
+			t.Fatalf("%s: got %q, want %q, err=%v", path, data, expected, err)
 		}
 	}
 }

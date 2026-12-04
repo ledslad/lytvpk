@@ -90,7 +90,7 @@ async function fixture(t, initialRules = []) {
       });
     },
     StartServerMapSync: async (...args) => { state.started.push(args); return { queued: 1, quarantined: 0 }; },
-    RestoreServerMapSyncTrashBatch: async (...args) => { state.restored = args; return 1; },
+    RestoreServerMapSyncTrashAll: async (...args) => { state.restored = args; return { restored: 1, errors: [] }; },
     RestoreServerMapSyncTrashEntry: async (...args) => { state.restored = args; return 1; },
     PreviewServerMapSyncTrash: async () => state.trash || ({
       id: "trash-1", directory: state.root, maps: 2, files: 4, bytes: 1024, batches: 1, skipped: 0,
@@ -297,12 +297,12 @@ test("changing addons directory invalidates the previous preview", async (t) => 
   assert.equal(button("同步地图").disabled, true);
 });
 
-test("restoring the latest previewed batch clears the old plan and reports the restored count", async (t) => {
+test("restoring all current entries clears the old plan and reports the restored count", async (t) => {
   const { parent, state, button, message } = await fixture(t);
   await button("预览变更").emit("click");
   await button("回收站").emit("click");
-  await button("恢复上次清理").emit("click");
-  assert.deepEqual(state.restored, ["trash-1", "batch-1"]);
+  await button("全部恢复").emit("click");
+  assert.deepEqual(state.restored, ["trash-1"]);
   assert.equal(button("同步地图").disabled, true);
   assert.match(message.textContent, /已恢复 1 张地图/);
   assert.equal(findAll(parent, (node) => node.tagName === "details").length, 0);

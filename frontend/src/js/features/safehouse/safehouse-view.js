@@ -78,7 +78,7 @@ function isVisible(view) {
 function createCommunityView(parent, services) {
   const {
     ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashBatch, RestoreServerMapSyncTrashEntry,
+    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
     getConfig, saveConfig, switchAppPage, BrowserOpenURL,
   } = services;
@@ -164,7 +164,7 @@ function createCommunityView(parent, services) {
   const apply = button("同步地图", () => applySync());
   apply.classList.add("safehouse-apply");
   apply.disabled = true;
-  const restore = withIcon(button("恢复上次清理", () => restoreSync()), "restore");
+  const restore = withIcon(button("全部恢复", () => restoreSync()), "restore");
   const emptyTrash = withIcon(button("清空回收站", () => clearTrash()), "trash");
   emptyTrash.classList.add("safehouse-empty-trash");
   const downloads = button("查看下载任务", () => switchAppPage("downloads"));
@@ -576,16 +576,20 @@ function createCommunityView(parent, services) {
 
   async function restoreSync(item) {
     const trash = currentTrash;
-    const batch = item?.batch || trash?.entries?.[0]?.batch;
-    if (busy || !trash?.id || !batch) return;
+    if (busy || !trash?.id || !trash.entries?.length) return;
     setBusy(true);
     try {
-      const count = item
-        ? await RestoreServerMapSyncTrashEntry(trash.id, batch, item.name)
-        : await RestoreServerMapSyncTrashBatch(trash.id, batch);
       invalidatePlan();
-      message.textContent = item ? `已恢复 ${item.name}` : `已恢复 ${Number(count) || 0} 张地图`;
-      message.dataset.state = "success";
+      if (item) {
+        await RestoreServerMapSyncTrashEntry(trash.id, item.batch, item.name);
+        message.textContent = `已恢复 ${item.name}`;
+        message.dataset.state = "success";
+      } else {
+        const result = await RestoreServerMapSyncTrashAll(trash.id);
+        const errors = result.errors ?? [];
+        message.textContent = `已恢复 ${result.restored} 张地图${errors.length ? `，${errors.length} 张未恢复：${errors.join("；")}` : ""}`;
+        message.dataset.state = errors.length ? "error" : "success";
+      }
     } catch (error) { fail(error); }
     finally {
       currentTrash = null;

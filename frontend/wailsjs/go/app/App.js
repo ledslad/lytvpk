@@ -502,6 +502,10 @@ export function RestoreProblemModScan() {
   return window['go']['app']['App']['RestoreProblemModScan']();
 }
 
+export function RestoreServerMapSyncTrashAll(arg1) {
+  return window['go']['app']['App']['RestoreServerMapSyncTrashAll'](arg1);
+}
+
 export function RestoreServerMapSyncTrashBatch(arg1, arg2) {
   return window['go']['app']['App']['RestoreServerMapSyncTrashBatch'](arg1, arg2);
 }

@@ -1286,6 +1286,20 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class ServerMapSyncTrashRestoreResult {
+	    restored: number;
+	    errors: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new ServerMapSyncTrashRestoreResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.restored = source["restored"];
+	        this.errors = source["errors"];
+	    }
+	}
 	export class ServerMapSyncTrashResult {
 	    files: number;
 	    bytes: number;

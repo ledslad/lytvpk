@@ -11,8 +11,60 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+const singleDownloadIdleTimeout = 30 * time.Second
+
+var errSingleDownloadStalled = errors.New("下载停滞：30 秒内未收到数据，请重试")
+
+type downloadActivityReader struct {
+	io.Reader
+	start    time.Time
+	lastRead atomic.Int64
+}
+
+func (r *downloadActivityReader) Read(data []byte) (int, error) {
+	n, err := r.Reader.Read(data)
+	if n > 0 {
+		r.lastRead.Store(int64(time.Since(r.start)))
+	}
+	return n, err
+}
+
+func copySingleDownloadBody(ctx context.Context, cancel context.CancelCauseFunc, destination io.Writer, body io.Reader, counter io.Writer, idleTimeout time.Duration) error {
+	reader := &downloadActivityReader{Reader: body, start: time.Now()}
+	finished := make(chan struct{})
+	watchdogDone := make(chan struct{})
+	go func() {
+		defer close(watchdogDone)
+		timer := time.NewTimer(idleTimeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-finished:
+				return
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				remaining := idleTimeout - (time.Since(reader.start) - time.Duration(reader.lastRead.Load()))
+				if remaining <= 0 {
+					cancel(errSingleDownloadStalled)
+					return
+				}
+				timer.Reset(remaining)
+			}
+		}
+	}()
+	_, err := io.Copy(destination, io.TeeReader(reader, counter))
+	close(finished)
+	<-watchdogDone
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
+}
 
 func strongETag(h http.Header) string {
 	etag := strings.TrimSpace(h.Get("ETag"))
@@ -154,6 +206,8 @@ func (a *App) downloadSingle(ctx context.Context, task *DownloadTask, downloadUR
 	taskManager.mu.Unlock()
 	a.emitDownloadTaskEvent("task_updated", task)
 
+	requestContext, cancelRequest := context.WithCancelCause(ctx)
+	defer cancelRequest(nil)
 	transport := buildDownloadTransport(bestIP, downloadURL)
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
@@ -169,7 +223,7 @@ func (a *App) downloadSingle(ctx context.Context, task *DownloadTask, downloadUR
 				case <-timer.C:
 				}
 			}
-			req, reqErr := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
+			req, reqErr := http.NewRequestWithContext(requestContext, http.MethodGet, downloadURL, nil)
 			if reqErr != nil {
 				return "", "", reqErr
 			}
@@ -255,10 +309,7 @@ func (a *App) downloadSingle(ctx context.Context, task *DownloadTask, downloadUR
 	a.emitDownloadTaskEvent("task_updated", task)
 
 	counter := &TaskWriteCounter{App: a, Task: task, Total: total, Current: offset, LastBytes: offset, LastTime: time.Now()}
-	if _, err := io.Copy(out, io.TeeReader(resp.Body, counter)); err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			return "", "", ctx.Err()
-		}
+	if err := copySingleDownloadBody(requestContext, cancelRequest, out, resp.Body, counter, singleDownloadIdleTimeout); err != nil {
 		return "", "", err
 	}
 	if err := out.Sync(); err != nil {
