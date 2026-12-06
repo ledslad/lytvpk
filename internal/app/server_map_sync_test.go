@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,6 +46,61 @@ func TestMapSyncPlanProtectsInstalledDependenciesAndOnlyCleansExplicitMaps(t *te
 	}
 	if p2.ID == p.ID {
 		t.Fatal("变化的计划没有失效")
+	}
+}
+
+func TestMapSyncCleanupMatchesManualDotsAndPrefersWorkshopIDs(t *testing.T) {
+	file := ServerSyncLocal{Name: "地图 v2.0.vpk"}
+	manifest := serverSyncManifest{Items: []serverSyncDeleted{{ID: "地图 v2-0", Status: "removed"}}}
+	if !syncFileRemoved(file, manifest) {
+		t.Fatal("manual file did not match the renamed deletion record")
+	}
+	manifest.Maps = []ServerSyncMap{{ID: "地图 v2-0"}}
+	if syncFileRemoved(file, manifest) {
+		t.Fatal("renamed active map must protect the original local filename")
+	}
+	manifest.Maps = nil
+	file.WorkshopID = "123456789"
+	if syncFileRemoved(file, manifest) {
+		t.Fatal("a manual record cannot delete a workshop map")
+	}
+	manifest.Items[0] = serverSyncDeleted{ID: "地图 v2.0", WorkshopID: "234567890", Status: "removed"}
+	if syncFileRemoved(file, manifest) {
+		t.Fatal("an exact filename cannot substitute for a different workshop ID")
+	}
+	manifest.Items[0] = serverSyncDeleted{ID: "different-name", WorkshopID: file.WorkshopID, Status: "removed"}
+	if !syncFileRemoved(file, manifest) {
+		t.Fatal("equal Workshop IDs must match across renames")
+	}
+}
+
+func TestMapSyncCleanupUsesManagerFilenameSanitizer(t *testing.T) {
+	longStem := strings.Repeat("图", 179) + " "
+	for _, test := range []struct {
+		local, recordedID string
+	}{
+		{"血本无归_ v2-0.VPK", " 血本无归:?? v2.0. "},
+		{"虚幻_最终版.vpk", "虚幻\x00\t|*最终版"},
+		{"CON_.vpk", "CON"},
+		{"lpt9_.vpk", "LPT9"},
+		{"城市_ (最终版)!.vpk", "maps/legacy\\城市<> (最终版)!"},
+		{longStem + ".vpk", longStem + "附录"},
+		{"地图-vpk.vpk", "地图.vpk"},
+	} {
+		file := ServerSyncLocal{Name: test.local}
+		manifest := serverSyncManifest{Items: []serverSyncDeleted{{ID: test.recordedID, Status: "removed"}}}
+		if !syncFileRemoved(file, manifest) {
+			t.Errorf("%q did not match deletion of %q", test.local, test.recordedID)
+		}
+		manifest.Maps = []ServerSyncMap{{ID: test.recordedID}}
+		if syncFileRemoved(file, manifest) {
+			t.Errorf("installed map %q did not protect %q", test.recordedID, test.local)
+		}
+		manifest.Maps = nil
+		manifest.Items[0].HasErrors = true
+		if syncFileRemoved(file, manifest) {
+			t.Errorf("failed deletion of %q matched %q", test.recordedID, test.local)
+		}
 	}
 }
 

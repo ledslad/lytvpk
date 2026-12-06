@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -214,9 +216,52 @@ func syncIdentity(file ServerSyncLocal, id, workshop string) bool {
 	return (id != "" && strings.EqualFold(strings.TrimSuffix(file.Name, filepath.Ext(file.Name)), id)) || (workshop != "" && file.WorkshopID == workshop)
 }
 
+var unsafeMapStem = regexp.MustCompile(`[\x00-\x1f<>:"/\\|?*]+`)
+var reservedMapStem = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$`)
+
+// Follow Manager's VPK filename sanitizer. The API ID is already a stem.
+func syncMapStem(stem string) string {
+	name := path.Base(strings.ReplaceAll(strings.TrimSpace(stem+".vpk"), "\\", "/"))
+	stem = strings.Trim(strings.TrimSuffix(name, ".vpk"), " .")
+	stem = strings.ReplaceAll(stem, ".", "-")
+	stem = strings.TrimSpace(strings.ReplaceAll(stem+".vpk", "\x00", ""))
+	stem = strings.TrimRight(unsafeMapStem.ReplaceAllString(strings.TrimSuffix(stem, ".vpk"), "_"), " .")
+	if stem == "" {
+		return "downloaded_file"
+	}
+	if reservedMapStem.MatchString(stem) {
+		stem += "_"
+	}
+	runes := []rune(stem)
+	if len(runes) > 180 {
+		return string(runes[:180])
+	}
+	return stem
+}
+
+func syncDeletionIdentity(file ServerSyncLocal, id, workshop string) bool {
+	// Some older records only store a numeric Workshop ID in the map ID field.
+	if workshop == "" && protocol.IsValidWorkshopID(id) {
+		workshop = id
+	}
+	if file.WorkshopID != "" || workshop != "" {
+		return file.WorkshopID != "" && file.WorkshopID == workshop
+	}
+	if id == "" {
+		return false
+	}
+	stem := strings.TrimSuffix(file.Name, filepath.Ext(file.Name))
+	if strings.EqualFold(stem, id) {
+		return true
+	}
+	cleanStem, cleanID := syncMapStem(stem), syncMapStem(id)
+	// Compare the raw stems too, since truncation can leave a trailing space.
+	return strings.EqualFold(cleanStem, cleanID) || strings.EqualFold(cleanStem, id) || strings.EqualFold(stem, cleanID)
+}
+
 func syncFileRemoved(file ServerSyncLocal, manifest serverSyncManifest) bool {
 	for _, remote := range manifest.Maps {
-		if syncIdentity(file, remote.ID, remote.WorkshopID) {
+		if syncIdentity(file, remote.ID, remote.WorkshopID) || syncDeletionIdentity(file, remote.ID, remote.WorkshopID) {
 			return false
 		}
 		for _, id := range remote.WorkshopIDs {
@@ -226,7 +271,7 @@ func syncFileRemoved(file ServerSyncLocal, manifest serverSyncManifest) bool {
 		}
 	}
 	for _, record := range manifest.Items {
-		if record.Status == "removed" && !record.HasErrors && syncIdentity(file, record.ID, record.WorkshopID) {
+		if record.Status == "removed" && !record.HasErrors && syncDeletionIdentity(file, record.ID, record.WorkshopID) {
 			return true
 		}
 	}
@@ -346,7 +391,7 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 			}
 			if file.Title == "" {
 				// A title is display metadata. An unreadable VPK can still be
-				// identified by its exact filename or Workshop ID.
+				// identified by its normalized filename or Workshop ID.
 				if info, err := parser.ParseVPKFile(filepath.Join(root, file.Name)); err == nil {
 					file.Title = defaultString(strings.TrimSpace(info.Campaign), strings.TrimSpace(info.Title))
 				}
