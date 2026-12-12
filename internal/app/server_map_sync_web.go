@@ -14,6 +14,7 @@ import (
 	"vpk-manager/internal/platform/protocol"
 )
 
+const communityMapServer = "cd.fastbot.top"
 const communityMapWebsite = "https://l4d2.fastbot.top"
 const communityMapCatalogURL = communityMapWebsite + "/api/v1/catalog"
 const serverMapTaskPrefix = "server-map-"
@@ -49,28 +50,28 @@ func validServerMapFilename(name string) bool {
 	return true
 }
 
-func attachServerMapDownloads(client *http.Client, server string, manifest *serverSyncManifest, serverDownloadOnly bool) {
+// Report whether Share is needed, even if its catalog is still catching up.
+func attachServerMapDownloads(client *http.Client, server string, manifest *serverSyncManifest, serverDownloadOnly bool) bool {
 	for i := range manifest.Maps {
 		manifest.Maps[i].DownloadURL = ""
 		manifest.Maps[i].SourceProblem = ""
-		manifest.Maps[i].SHA256 = ""
 	}
 	// This site's files belong to CD. Matching names on another server do not
 	// establish that the bytes come from that other server.
-	if server != defaultMapSyncServer {
+	if server != communityMapServer {
 		if serverDownloadOnly {
 			for i := range manifest.Maps {
 				manifest.Maps[i].SourceProblem = "该服务器尚未配置公开地图下载源"
 			}
 		}
-		return
+		return false
 	}
 	needed := false
 	for _, remote := range manifest.Maps {
 		needed = needed || serverDownloadOnly || !protocol.IsValidWorkshopID(remote.WorkshopID)
 	}
 	if !needed {
-		return
+		return false
 	}
 	var catalog serverMapCatalog
 	if err := syncJSON(client, communityMapCatalogURL, &catalog); err != nil || catalog.Files == nil {
@@ -79,9 +80,10 @@ func attachServerMapDownloads(client *http.Client, server string, manifest *serv
 				manifest.Maps[i].SourceProblem = "网站下载清单暂不可用，请到 " + communityMapWebsite + "/ 手动下载"
 			}
 		}
-		return
+		return true
 	}
 	mergeServerMapDownloads(manifest, catalog, serverDownloadOnly)
+	return true
 }
 
 func mergeServerMapDownloads(manifest *serverSyncManifest, catalog serverMapCatalog, serverDownloadOnly bool) {
@@ -96,11 +98,11 @@ func mergeServerMapDownloads(manifest *serverSyncManifest, catalog serverMapCata
 	}
 	for i := range manifest.Maps {
 		remote := &manifest.Maps[i]
-		if !serverDownloadOnly && protocol.IsValidWorkshopID(remote.WorkshopID) {
-			continue
+		needsSource := serverDownloadOnly || !protocol.IsValidWorkshopID(remote.WorkshopID)
+		if needsSource {
+			remote.DownloadURL = ""
+			remote.SourceProblem = "网站未提供唯一匹配的地图文件"
 		}
-		remote.DownloadURL = ""
-		remote.SourceProblem = "网站未提供唯一匹配的地图文件"
 		filename := remote.ID + ".vpk"
 		entries := byName[strings.ToLower(filename)]
 		if !validServerMapFilename(filename) || counts[strings.ToLower(remote.ID)] != 1 || len(entries) != 1 {
@@ -111,7 +113,12 @@ func mergeServerMapDownloads(manifest *serverSyncManifest, catalog serverMapCata
 			continue
 		}
 		if remote.Size <= 0 || entry.Size != remote.Size {
-			remote.SourceProblem = "网站文件大小与当前服务器地图不一致，暂不自动下载"
+			if needsSource {
+				remote.SourceProblem = "网站文件大小与当前服务器地图不一致，暂不自动下载"
+			}
+			continue
+		}
+		if !needsSource {
 			continue
 		}
 		u, err := url.Parse(entry.DownloadURL)
@@ -150,7 +157,22 @@ func (a *App) startServerMapDownload(remote ServerSyncMap, rootDirectory string)
 		Title: remote.Title, FileSize: strconv.FormatInt(remote.Size, 10), FileUrl: remote.DownloadURL,
 	}
 	// The public catalog is only available for CD; other servers cannot use its hashes.
-	return a.createCheckedTask(details, false, true, &remote, rootDirectory, true, newSyncCheck(defaultMapSyncServer, remote))
+	return a.createCheckedTask(details, false, true, &remote, rootDirectory, true, newSyncCheck(communityMapServer, remote))
+}
+
+// Both sources can return an error page with a VPK name. Resource parts
+// only need a readable archive, not campaign metadata or missions.
+func validateSyncVPK(path string) error {
+	opener := vpk.Single(path)
+	defer opener.Close()
+	archive, err := opener.ReadArchive()
+	if err != nil {
+		return fmt.Errorf("下载内容不是可读取的 VPK：%w", err)
+	}
+	if len(archive.Files) == 0 {
+		return fmt.Errorf("下载的 VPK 不包含任何文件")
+	}
+	return nil
 }
 
 func finalizeServerMapDownload(task *DownloadTask, temporaryPath string, before os.FileInfo) (string, error) {
@@ -165,16 +187,11 @@ func finalizeServerMapDownload(task *DownloadTask, temporaryPath string, before 
 			return "", fmt.Errorf("读取下载文件的校验值失败：%w", err)
 		}
 		if actual != remote.SHA256 {
-			return "", fmt.Errorf("下载文件与成都服的 SHA-256 不一致，请重新预览")
+			return "", fmt.Errorf("下载文件与当前服务器的地图内容不一致，请重新检查")
 		}
 	}
-	// Parse the actual VPK directory; a login/error page with a .vpk suffix is
-	// never installed. Resource-only map volumes do not need mission metadata.
-	opener := vpk.Single(temporaryPath)
-	_, err := opener.ReadArchive()
-	opener.Close()
-	if err != nil {
-		return "", fmt.Errorf("下载内容不是可读取的 VPK：%w", err)
+	if err := validateSyncVPK(temporaryPath); err != nil {
+		return "", err
 	}
 	target := filepath.Join(task.rootDir, filename)
 	if _, err := os.Lstat(GetMetaFilePath(target)); !os.IsNotExist(err) {

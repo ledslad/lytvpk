@@ -6,9 +6,98 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestMapSyncChecksFollowSelectedServer(t *testing.T) {
+	isolatePersistentDownloadTasks(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "part.vpk"), []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	good := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
+	other := fmt.Sprintf("%x", sha256.Sum256([]byte("diff")))
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	var host string
+	http.DefaultTransport = workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != host || r.URL.Scheme != "https" {
+			t.Fatalf("cross-source request: %s", r.URL)
+		}
+		switch r.URL.Path {
+		case publicMapsPath:
+			if host == "library.test" {
+				return workshopJSONResponse(r, fmt.Sprintf(`{"complete":true,"snapshot_id":"s","generated_at":"%s","maps":[{"id":"part","size_bytes":4,"sha256":"%s","library":{"sha256":"%s"}}]}`, time.Now().Format(time.RFC3339Nano), other, strings.ToUpper(good))), nil
+			}
+			hash := ""
+			if host == "inline.test" {
+				hash = strings.ToUpper(good)
+			}
+			return workshopJSONResponse(r, fmt.Sprintf(`{"complete":true,"snapshot_id":"s","generated_at":"%s","maps":[{"id":"part","size_bytes":4,"sha256":"%s","download_url":"https://untrusted.test/part.vpk"}]}`, time.Now().Format(time.RFC3339Nano), hash)), nil
+		case publicMapsPath + "/deleted":
+			return workshopJSONResponse(r, `{"complete":true,"snapshot_id":"s","items":[],"total":0}`), nil
+		case syncChecksumsPath:
+			switch host {
+			case "separate.test":
+				return workshopJSONResponse(r, fmt.Sprintf(`{"files":[{"name":"PART.vpk","size":4,"sha256":"%s"}]}`, other)), nil
+			case "legacy.test":
+				response := workshopJSONResponse(r, "")
+				response.StatusCode = http.StatusNotFound
+				return response, nil
+			case "redirect.test":
+				response := workshopJSONResponse(r, "")
+				response.StatusCode = http.StatusFound
+				response.Header.Set("Location", communityMapWebsite+syncChecksumsPath)
+				return response, nil
+			}
+		}
+		t.Fatalf("unexpected request: %s", r.URL)
+		return nil, nil
+	})
+	a := &App{rootDir: root}
+	for _, tc := range []struct{ source, want string }{
+		{"library.test", "verified"}, {"inline.test", "verified"}, {"separate.test", "mismatch"}, {"legacy.test", "unavailable"},
+		{"redirect.test", "unavailable"}, {"inline.test", "verified"},
+	} {
+		host, a.mapSyncServer = tc.source, tc.source
+		p, err := a.CheckServerMapSync(false, true)
+		if err != nil || !p.VerifyMapContents || p.Server != host || len(p.Installed) != 1 || p.Installed[0].Verification != tc.want || len(p.Missing)+len(p.Replacements) != 0 {
+			t.Fatalf("%s: %+v, %v", host, p, err)
+		}
+		index, err := fetchSyncChecksums(syncSourceClient(time.Second), host, nil)
+		if (err != nil) != (tc.want == "unavailable") {
+			t.Fatalf("%s: unexpected checksum response: %v", host, err)
+		}
+		check := newSyncCheck(host, ServerSyncMap{ID: "part", Size: 4})
+		check.verify(root, "part.vpk", host, index)
+		if check.State != tc.want {
+			t.Fatalf("post-download on %s: %+v", host, check)
+		}
+	}
+	p, err := a.PreviewServerMapSync(false, false)
+	if err != nil || p.VerifyMapContents || len(p.Installed) != 1 || p.Installed[0].Verification != "" {
+		t.Fatalf("opt-out ignored: %+v, %v", p, err)
+	}
+}
+
+func TestMapSyncRejectsAmbiguousOrInvalidInlineHashes(t *testing.T) {
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
+	m := serverSyncManifest{Maps: []ServerSyncMap{
+		{ID: "part", Size: 4, SHA256: sum}, {ID: "PART", Size: 4, SHA256: sum},
+		{ID: "invalid", Size: 4, SHA256: "bad"}, {ID: "zero", SHA256: sum},
+		{ID: "../unsafe", Size: 4, SHA256: sum}, {ID: "missing", Size: 4},
+	}}
+	if err := attachServerMapChecksums(nil, "inline.test", &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range m.Maps {
+		if file.SHA256 != "" {
+			t.Fatalf("accepted invalid hash: %+v", file)
+		}
+	}
+}
 
 func TestMapSyncRenamedPartSurvivesOldDeletion(t *testing.T) {
 	const parent, part = "123456789", "123456790"
@@ -157,19 +246,176 @@ func TestMapSyncSteamMissingAndSingleServerRepair(t *testing.T) {
 	}
 }
 
+func TestMapSyncCloudVersionPending(t *testing.T) {
+	const id = "123456789"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
+	client := &http.Client{Transport: workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return workshopJSONResponse(r, fmt.Sprintf(`{"files":[{"name":"123456789.vpk","size":4,"sha256":"%s","cloud_syncing":true}]}`, sum)), nil
+	})}
+	m := serverSyncManifest{Maps: []ServerSyncMap{{ID: id, WorkshopID: id, Size: 4, card: SyncMapCard{SHA256: sum}, DownloadURL: communityMapWebsite + "/d/" + id + ".vpk"}}}
+	if err := attachServerMapChecksums(client, defaultMapSyncServer, &m); err != nil || m.Maps[0].SHA256 != sum || m.Maps[0].DownloadURL != "" {
+		t.Fatalf("syncing source: %+v, %v", m, err)
+	}
+	root := t.TempDir()
+	for digest, want := range map[string]string{"old": "syncing", sum: "verified"} {
+		p := buildSyncPlanWithDigests(defaultMapSyncServer, root, m, []ServerSyncLocal{{Name: id + ".vpk", Size: 4}}, false, true, nil, syncFileDigests{id + ".vpk": {size: 4, sum: digest}})
+		if len(p.Installed) != 1 || p.Installed[0].Verification != want || len(p.Replacements) != 0 || len(p.Missing) != 0 {
+			t.Fatalf("syncing map: %+v", p)
+		}
+	}
+	steam := buildSyncPlanWithVerification(defaultMapSyncServer, root, m, nil, false, true)
+	only := buildSyncPlanWithVerification(defaultMapSyncServer, root, m, nil, true, true)
+	if len(steam.Missing) != 1 || steam.Missing[0].DownloadURL != "" || len(only.Unresolved) != 1 || only.Unresolved[0].SourceProblem != cloudSyncMessage {
+		t.Fatalf("wrong download policy: %+v %+v", steam, only)
+	}
+}
+
 func TestMapSyncChecksAvailableWithoutDownloadAndFailClosedOnOutage(t *testing.T) {
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
 	client := &http.Client{Transport: workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return workshopJSONResponse(r, fmt.Sprintf(`{"files":[{"name":"map.vpk","size":4,"sha256":"%s"}]}`, sum)), nil
 	})}
-	manifest := serverSyncManifest{Maps: []ServerSyncMap{{ID: "map", Size: 4}}}
-	if err := attachServerMapChecksums(client, &manifest); err != nil || manifest.Maps[0].SHA256 != sum {
+	manifest := serverSyncManifest{Maps: []ServerSyncMap{{ID: "map", Size: 4, card: SyncMapCard{SHA256: sum}}}}
+	if err := attachServerMapChecksums(client, defaultMapSyncServer, &manifest); err != nil || manifest.Maps[0].SHA256 != sum {
 		t.Fatal("no comparison without a link", err)
 	}
 	manifest.Maps[0].DownloadURL = communityMapWebsite + "/d/map.vpk"
 	client.Transport = workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) { return nil, fmt.Errorf("offline") })
-	if err := attachServerMapChecksums(client, &manifest); err == nil || manifest.Maps[0].SHA256 != "" || manifest.Maps[0].DownloadURL != "" {
+	if err := attachServerMapChecksums(client, defaultMapSyncServer, &manifest); err == nil || manifest.Maps[0].SHA256 != sum || manifest.Maps[0].DownloadURL != "" {
 		t.Fatal("unsafe replacement source after failed check")
+	}
+}
+
+func TestStreamMapSyncShowsReadOnlyRowsBeforeHashing(t *testing.T) {
+	isolatePersistentDownloadTasks(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := syncManifestCache{root: root, server: defaultMapSyncServer, verify: true, digests: syncFileDigests{}, created: time.Now()}
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
+	for _, id := range []string{"ok", "replace", "gone"} {
+		content := "file"
+		if id == "replace" {
+			content = "diff"
+		}
+		if err := os.WriteFile(filepath.Join(root, id+".vpk"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cache.manifest.Maps = append(cache.manifest.Maps, ServerSyncMap{ID: id, Size: 4, SHA256: sum, DownloadURL: communityMapWebsite + "/d/" + id + ".vpk"})
+	}
+	a := &App{rootDir: root, mapSyncCache: cache}
+	var events []string
+	final, err := a.previewSync(false, true, true, func(update syncPreviewUpdate) {
+		if a.mapSyncPlan != nil {
+			t.Fatal("published an executable preview during verification")
+		}
+		if draft := update.Preview; draft != nil {
+			if draft.ID != "" || len(draft.Installed) != 3 || len(draft.Replacements) != 0 {
+				t.Fatal("unsafe draft", draft)
+			}
+			for _, item := range draft.Installed {
+				if item.Verification != "pending_check" {
+					t.Fatal(item)
+				}
+			}
+			events = append(events, "draft")
+			// Losing a file after first paint must not result in a green check.
+			if err := os.Remove(filepath.Join(root, "gone.vpk")); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		events = append(events, update.ID+":"+update.State)
+	})
+	if err != nil || final.ID == "" || a.mapSyncPlan == nil || len(final.Replacements) != 1 || final.Replacements[0].Name != "replace.vpk" || len(final.Installed) != 2 || final.Installed[1].Verification != "unavailable" {
+		t.Fatal(final, err)
+	}
+	if strings.Join(events, " ") != "draft ok:checking ok:verified replace:checking replace:mismatch gone:checking gone:unavailable" {
+		t.Fatal(events)
+	}
+	next, err := a.previewSync(false, true, true, func(update syncPreviewUpdate) { t.Fatal("rehashing an unchanged file", update) })
+	if err != nil || len(next.Replacements) != 1 || len(next.Installed) != 1 || next.Installed[0].Verification != "verified" {
+		t.Fatal(next, err)
+	}
+}
+
+func TestMapSyncRefreshReusesInstalledAndDownloadHashesAcrossSnapshots(t *testing.T) {
+	isolatePersistentDownloadTasks(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "library.test"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	requests := 0
+	http.DefaultTransport = workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case publicMapsPath:
+			requests++
+			return workshopJSONResponse(r, fmt.Sprintf(`{"complete":true,"snapshot_id":"stable","generated_at":%q,"maps":[{"id":"old","size_bytes":4,"sha256":%q},{"id":"new","size_bytes":4,"sha256":%q}]}`, time.Now().Format(time.RFC3339Nano), sum, sum)), nil
+		case publicMapsPath + "/deleted":
+			return workshopJSONResponse(r, `{"complete":true,"snapshot_id":"stable","items":[],"total":0}`), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL)
+	})
+	a := &App{rootDir: root, mapSyncServer: host}
+	if err := os.WriteFile(filepath.Join(root, "old.vpk"), []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := a.PreviewServerMapSync(false, true)
+	if err != nil || len(first.Installed) != 1 || first.Installed[0].Verification != "verified" {
+		t.Fatal(first, err)
+	}
+	path := filepath.Join(root, "new.vpk")
+	if err := os.WriteFile(path, []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := newSyncCheck(host, ServerSyncMap{ID: "new", Size: 4})
+	check.recordFile(st, "checking")
+	task := &DownloadTask{ID: "finished", rootDir: root, Filename: "new.vpk", Status: "completed", syncDownload: true, syncCheck: check}
+	taskManager.mu.Lock()
+	taskManager.tasks[task.ID] = task
+	taskManager.mu.Unlock()
+	noRead := func(update syncPreviewUpdate) { t.Fatalf("unexpected content read: %+v", update) }
+	for i, state := range []string{"checking", "verified"} {
+		a.mapSyncCache.created = time.Now().Add(-6 * time.Minute)
+		if i == 1 {
+			taskManager.mu.Lock()
+			task.syncCheck.State, task.syncCheck.digest = state, sum
+			taskManager.mu.Unlock()
+		}
+		p, err := a.previewSync(false, true, true, noRead)
+		if err != nil || requests != i+2 || len(p.Installed) != 2 || p.Installed[0].Verification != "verified" || p.Installed[1].Verification != state {
+			t.Fatal(p, requests, err)
+		}
+	}
+	oldPath := filepath.Join(root, "old.vpk")
+	if err := os.Chtimes(oldPath, time.Now(), time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var reads []string
+	track := func(update syncPreviewUpdate) {
+		if update.State == "checking" {
+			reads = append(reads, update.ID)
+		}
+	}
+	if _, err := a.previewSync(false, true, true, track); err != nil || strings.Join(reads, ",") != "old" {
+		t.Fatal("only the changed file needs hashing", reads, err)
+	}
+	reads = nil
+	if _, err := a.previewSync(false, true, false, track); err != nil || strings.Join(reads, ",") != "old,new" {
+		t.Fatal("manual recheck must bypass cached results", reads, err)
+	}
+	off, err := a.previewSync(false, false, true, noRead)
+	if err != nil || len(off.Installed) != 2 || off.Installed[0].Verification != "" || off.Installed[1].Verification != "last_verified" || len(a.mapSyncCache.digests) != 0 {
+		t.Fatal("disabled verification should only show history", off, err)
 	}
 }
 

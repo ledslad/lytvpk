@@ -90,6 +90,9 @@ func (a *App) finishDownloadRun(task *DownloadTask) {
 	case "failing":
 		task.Status = "failed"
 	}
+	if task.Status == "completed" || task.Status == "failed" || task.Status == "cancelled" {
+		task.finishedAt = time.Now().UnixNano()
+	}
 	if task.Status == "failed" || task.Status == "cancelled" {
 		if task.transfer != nil {
 			var cleanupErr error

@@ -10,21 +10,44 @@ import (
 func syncFinalizeFixture(t *testing.T, root string) (*DownloadTask, string) {
 	t.Helper()
 	temporaryPath := filepath.Join(t.TempDir(), "download.part")
-	if err := os.WriteFile(temporaryPath, []byte("complete"), 0600); err != nil {
+	writeTestVPK(t, temporaryPath, map[string][]byte{"materials/resource.vmt": []byte("complete")})
+	info, err := os.Stat(temporaryPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return &DownloadTask{WorkshopID: "123456", Filename: "123456.vpk", TotalSize: 8, rootDir: root}, temporaryPath
+	return &DownloadTask{WorkshopID: "123456", Filename: "123456.vpk", TotalSize: info.Size(), rootDir: root}, temporaryPath
 }
 
 func TestFinalizeSyncRejectsShortDownload(t *testing.T) {
 	root := t.TempDir()
 	task, temporaryPath := syncFinalizeFixture(t, root)
-	task.TotalSize = 10
+	task.TotalSize++
 	if _, err := finalizeSyncDownload(task, temporaryPath); err == nil {
 		t.Fatal("partial download was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(root, task.Filename)); !os.IsNotExist(err) {
 		t.Fatalf("partial destination must not exist: %v", err)
+	}
+}
+
+func TestFinalizeSyncRejectsInvalidWorkshopPayload(t *testing.T) {
+	for _, tc := range []string{"wrong workshop size", "invalid VPK of correct size"} {
+		t.Run(tc, func(t *testing.T) {
+			root := t.TempDir()
+			task, path := syncFinalizeFixture(t, root)
+			task.syncCheck.WorkshopSize = task.TotalSize
+			if tc == "wrong workshop size" {
+				task.syncCheck.WorkshopSize++
+			} else if err := os.WriteFile(path, bytes.Repeat([]byte{'x'}, int(task.TotalSize)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := finalizeSyncDownload(task, path); err == nil {
+				t.Fatal("invalid download was accepted")
+			}
+			if _, err := os.Stat(filepath.Join(root, task.Filename)); !os.IsNotExist(err) {
+				t.Fatalf("destination must not exist: %v", err)
+			}
+		})
 	}
 }
 
@@ -106,6 +129,10 @@ func TestSaveSyncMetaNeverReplacesExistingSidecar(t *testing.T) {
 func TestFinalizeSyncUpdatesConfirmedOlderVersionWithBackup(t *testing.T) {
 	root := t.TempDir()
 	task, temporaryPath := syncFinalizeFixture(t, root)
+	expected, err := os.ReadFile(temporaryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	destination := filepath.Join(root, task.Filename)
 	if err := os.WriteFile(destination, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
@@ -117,7 +144,7 @@ func TestFinalizeSyncUpdatesConfirmedOlderVersionWithBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(destination)
-	if err != nil || string(data) != "complete" {
+	if err != nil || !bytes.Equal(data, expected) {
 		t.Fatalf("new version missing: %q, %v", data, err)
 	}
 	backups, err := filepath.Glob(filepath.Join(root, "disabled", "server-sync-*", task.Filename))

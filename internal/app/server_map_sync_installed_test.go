@@ -26,6 +26,22 @@ func TestMapSyncInstalledShowsLocalFilenamesAndSeparateParts(t *testing.T) {
 	}
 }
 
+func TestMapSyncInstalledKeepsWorkshopPartTitles(t *testing.T) {
+	const campaign = "虚伪黎明(Dawn's Deception)"
+	for _, tc := range []struct{ id, localID, remote, local, want string }{
+		{"3478461158", "3478461158", "3478461158", campaign + "PART1", campaign + "PART1"},
+		{"3478934394", "3478934394", campaign, campaign + "PART2\n", campaign + "PART2"},
+		{"3478934394", "3478461158", campaign, campaign + "PART1", campaign},
+		{"3478934394", "3478934394", campaign + "PART2", campaign, campaign + "PART2"},
+	} {
+		var p serverMapSyncPlan
+		p.recordInstalled(ServerSyncMap{ID: tc.id, WorkshopID: tc.id, Title: tc.remote}, ServerSyncLocal{WorkshopID: tc.localID, Title: tc.local})
+		if p.Installed[0].Title != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.id, p.Installed[0].Title, tc.want)
+		}
+	}
+}
+
 func TestMapSyncInstalledOnlyListsVerifiedFilesAfterHashCheck(t *testing.T) {
 	root := t.TempDir()
 	var manifest serverSyncManifest

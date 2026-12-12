@@ -1,5 +1,10 @@
 const PAGE_SIZE = 15;
 
+export function preferredProtectionRule(filename, workshopId) {
+  const id = String(workshopId || "").trim();
+  return /^\d+$/.test(id) && BigInt(id) >= 100000n && BigInt(id) <= 9223372036854775807n ? id : filename;
+}
+
 function node(tag, className = "", text = "") {
   const element = document.createElement(tag);
   element.className = className;
@@ -146,8 +151,8 @@ export function createSyncProtectionPanel(services, onChange) {
     localFiles.replaceChildren();
     for (const file of services.getLocalProtectionFiles?.() ?? []) {
       const option = node("option");
-      option.value = file.name;
-      option.label = file.title || file.name;
+      option.value = preferredProtectionRule(file.name, file.workshopId);
+      option.label = [file.title, file.name].filter(Boolean).join(" · ");
       localFiles.append(option);
     }
     await perform(async () => {
@@ -193,7 +198,7 @@ export function createSyncProtectionPanel(services, onChange) {
         const missing = isWorkshop && !exists && !detail;
         if (missing) copy.append(node("span", "", "工坊项目查不到，可能已下架。仍要按此 ID 保存？"));
         const actionLabel = missing ? "仍然保存" : matches.length > 1 ? ruleLabel(rule) : "确认保存";
-        const choice = button(exists ? "已保护" : actionLabel, () => save(rule, true, detail));
+        const choice = button(exists ? "已保护" : actionLabel, () => save(rule, true, detail), isWorkshop ? "btn btn-primary" : "btn btn-secondary");
         choice.disabled = true;
         if (!exists) choiceButtons.push(choice);
         row.append(copy, choice);

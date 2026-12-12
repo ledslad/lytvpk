@@ -33,26 +33,9 @@ func (s *workshopThumbnailProxy) coverPath(k workshopThumbnailCacheKey) (string,
 
 func (s *workshopThumbnailProxy) loadThumbnail(k workshopThumbnailCacheKey) (workshopThumbnailFrame, bool) {
 	var empty workshopThumbnailFrame
-	if s.diskDir == "" {
-		return empty, false
-	}
 	path, key := s.coverPath(k)
-	f, err := os.Open(path)
-	if err != nil {
-		return empty, false
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || time.Since(st.ModTime()) > 14*24*time.Hour {
-		return empty, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, workshopThumbnailFrameOutput+65))
-	if err != nil || len(raw) <= 64 || len(raw) > workshopThumbnailFrameOutput+64 || !bytes.Equal(raw[:32], key[:]) {
-		return empty, false
-	}
-	data := raw[64:]
-	digest := sha256.Sum256(data)
-	if !bytes.Equal(raw[32:64], digest[:]) {
+	data := s.readCoverRecord(path, key, workshopThumbnailFrameOutput, 14*24*time.Hour)
+	if data == nil {
 		return empty, false
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
@@ -62,11 +45,40 @@ func (s *workshopThumbnailProxy) loadThumbnail(k workshopThumbnailCacheKey) (wor
 	return workshopThumbnailFrame{mime: http.DetectContentType(data), data: data, expires: time.Now().Add(workshopThumbnailCacheAge)}, true
 }
 
+func (s *workshopThumbnailProxy) readCoverRecord(path string, key [32]byte, limit int64, age time.Duration) []byte {
+	if s.diskDir == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || time.Since(st.ModTime()) > age || st.Size() <= 64 || st.Size() > limit+64 {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, st.Size()))
+	if err != nil || int64(len(raw)) != st.Size() || !bytes.Equal(raw[:32], key[:]) {
+		return nil
+	}
+	data := raw[64:]
+	digest := sha256.Sum256(data)
+	if !bytes.Equal(raw[32:64], digest[:]) {
+		return nil
+	}
+	return data
+}
+
 func (s *workshopThumbnailProxy) saveThumbnail(k workshopThumbnailCacheKey, data []byte) {
 	if s.diskDir == "" || len(data) > workshopThumbnailFrameOutput {
 		return
 	}
 	path, key := s.coverPath(k)
+	s.writeCoverRecord(path, key, data)
+}
+
+func (s *workshopThumbnailProxy) writeCoverRecord(path string, key [32]byte, data []byte) {
 	digest := sha256.Sum256(data)
 	f, err := os.CreateTemp(s.diskDir, ".cover-*")
 	if err != nil {
@@ -79,6 +91,24 @@ func (s *workshopThumbnailProxy) saveThumbnail(k workshopThumbnailCacheKey, data
 	}
 	// Cache writes are optional; use an atomic replacement even on collisions.
 	_ = os.Rename(f.Name(), path)
+}
+
+// Keep only Steam URLs, never the process-specific localhost port or token.
+func (s *ImageProxyServer) CachedWorkshopCover(id string, preferIP bool) string {
+	path, key := s.thumbnails.coverPath(workshopThumbnailCacheKey{url: "workshop:" + id})
+	source := s.thumbnails.readCoverRecord(path+".url", key, 512, 14*24*time.Hour)
+	return s.WorkshopThumbnailURL(string(source), preferIP)
+}
+
+func (s *ImageProxyServer) RememberWorkshopCover(id, source string) {
+	canonical, ok := canonicalWorkshopThumbnailURL(source)
+	if !ok || s.thumbnails.diskDir == "" || id == "" {
+		return
+	}
+	path, key := s.thumbnails.coverPath(workshopThumbnailCacheKey{url: "workshop:" + id})
+	if string(s.thumbnails.readCoverRecord(path+".url", key, 512, 14*24*time.Hour)) != canonical.String() {
+		s.thumbnails.writeCoverRecord(path+".url", key, []byte(canonical.String()))
+	}
 }
 
 func (s *workshopThumbnailProxy) imageIP() string {

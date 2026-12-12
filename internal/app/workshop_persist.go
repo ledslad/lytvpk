@@ -29,6 +29,7 @@ type persistedDownloadTransfer struct {
 type persistedDownloadTask struct {
 	Task             DownloadTask               `json:"task"`
 	RootDir          string                     `json:"root_dir"`
+	FinishedAt       int64                      `json:"finished_at,omitempty"`
 	Transfer         *persistedDownloadTransfer `json:"transfer,omitempty"`
 	SyncDownload     bool                       `json:"sync_download,omitempty"`
 	SyncCheck        syncDownloadCheck          `json:"sync_check,omitzero"`

@@ -1,7 +1,9 @@
 import "../../../css/app/community-sync.css";
+import "../../../css/app/safehouse-library.css";
+import { handleProtocolWorkshop } from "../workshop/protocol.js";
 import {
-  ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-  CheckServerMapSync, RepairServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask,
+  ConnectToServer, GetCommunityServerStatuses, GetRootDirectory, GetSyncMapCover, DownloadServerMapGroup,
+  CheckServerMapSync, StreamServerMapSync, RepairServerMap, DownloadServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask, CancelDownloadTask,
   PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
   PreviewServerMapSyncTrash, ClearServerMapSyncTrash,
   GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
@@ -17,7 +19,8 @@ import { renderFileList } from "../file-list/render.js";
 export function mountSafehousePage() {
   return mountSafehouseView(document.getElementById("safehouse-page-content"), {
     ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-    CheckServerMapSync, RepairServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask, EventsOn,
+    GetSyncMapCover, DownloadServerMapGroup, openWorkshop: handleProtocolWorkshop,
+    CheckServerMapSync, StreamServerMapSync, RepairServerMap, DownloadServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask, CancelDownloadTask, EventsOn,
     PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
     GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,

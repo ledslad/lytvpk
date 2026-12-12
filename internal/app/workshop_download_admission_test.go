@@ -82,9 +82,12 @@ func TestWorkshopDownloadCompletionKeepsSyncAndMCPInstallGuards(t *testing.T) {
 	task := newDownloadTask(WorkshopFileDetails{PublishedFileId: "1234567890", FileSize: "3"}, root, false, nil)
 	task.syncDownload, task.preserveExisting = true, true
 	target, incoming := filepath.Join(root, task.Filename), filepath.Join(root, "incoming")
-	if err := os.WriteFile(incoming, []byte("new"), 0600); err != nil {
+	writeTestVPK(t, incoming, map[string][]byte{"materials/resource.vmt": []byte("new")})
+	info, err := os.Stat(incoming)
+	if err != nil {
 		t.Fatal(err)
 	}
+	task.TotalSize = info.Size()
 	if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}

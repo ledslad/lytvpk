@@ -229,6 +229,9 @@ func (a *App) fetchWorkshopListWithOperation(operation apiOperation, opts Worksh
 		item.ThumbnailURL = ""
 		if a.proxyServer != nil {
 			item.ThumbnailURL = a.proxyServer.WorkshopThumbnailURL(item.PreviewUrl, preferredIP)
+			if item.ThumbnailURL != "" {
+				a.proxyServer.RememberWorkshopCover(item.PublishedFileId, item.PreviewUrl)
+			}
 			item.ThumbnailLimited = item.ThumbnailLimited || item.ThumbnailURL != ""
 		}
 		if preferredIP {

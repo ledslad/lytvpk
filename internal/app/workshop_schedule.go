@@ -108,6 +108,10 @@ func downloadRequest(client *http.Client, req *http.Request) (*http.Response, er
 	if err != nil {
 		return nil, err
 	}
+	if mapEntry && resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("X-LytVPK-Cloud") == "syncing" && resp.Request != nil && resp.Request.URL.String() == req.URL.String() {
+		resp.Body.Close()
+		return nil, errors.New(cloudSyncMessage)
+	}
 	if resp.StatusCode == 429 || resp.StatusCode == 503 {
 		delay := 3 * time.Second
 		v := resp.Header.Get("Retry-After")

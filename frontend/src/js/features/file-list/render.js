@@ -102,8 +102,8 @@ function syncProtectionActions(file) {
   const workshopProtected = rules?.has(file.workshopId);
   const hasProtection = filenameProtected || workshopProtected;
   const options = [
-    { type: "filename", label: "文件名", available: true, protected: filenameProtected },
     { type: "workshop", label: "工坊 ID", available: /^\d+$/.test(file.workshopId || ""), protected: workshopProtected },
+    { type: "filename", label: "文件名", available: true, protected: filenameProtected },
   ];
   return options.filter((option) => hasProtection ? option.protected : option.available).map((option) => {
     const label = hasProtection ? "移除保护" : "加入同步保护";

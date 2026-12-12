@@ -2,7 +2,6 @@ package app
 
 import (
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +16,7 @@ type syncDownloadCheck struct {
 	Server         string `json:"server"`
 	ID             string `json:"id"`
 	ServerSize     int64  `json:"server_size"`
+	WorkshopSize   int64  `json:"workshop_size,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 	Modified       int64  `json:"modified"`
 	Size           int64  `json:"size"`
@@ -38,6 +38,7 @@ type syncCheckQueue struct {
 	mu      sync.Mutex
 	pending []*DownloadTask
 	running bool
+	server  string
 	index   syncChecksumIndex
 	expires time.Time
 }
@@ -82,16 +83,17 @@ func (a *App) runSyncChecks() {
 		snapshot := *task
 		taskManager.mu.RUnlock()
 		check := snapshot.syncCheck
-		if check.Server == defaultMapSyncServer && time.Now().After(q.expires) {
+		if check.Server != q.server || time.Now().After(q.expires) {
 			var err error
-			q.index, err = fetchSyncChecksums(&http.Client{Timeout: 12 * time.Second})
+			q.server = check.Server
+			q.index, err = fetchSyncChecksums(syncSourceClient(12*time.Second), check.Server, nil)
 			q.expires = time.Now().Add(time.Minute)
 			if err != nil {
 				log.Printf("同步下载校验: %v", err)
 				q.expires = time.Now().Add(10 * time.Second)
 			}
 		}
-		check.verify(snapshot.rootDir, snapshot.Filename, q.index)
+		check.verify(snapshot.rootDir, snapshot.Filename, q.server, q.index)
 		taskManager.mu.Lock()
 		current := taskManager.tasks[task.ID] == task && task.Status == "completed"
 		if current {
@@ -104,7 +106,7 @@ func (a *App) runSyncChecks() {
 	}
 }
 
-func (c *syncDownloadCheck) verify(root, name string, index syncChecksumIndex) {
+func (c *syncDownloadCheck) verify(root, name, source string, index syncChecksumIndex) {
 	c.State = "unavailable"
 	c.digest, c.ExpectedSHA256 = "", ""
 	c.CheckedAt = time.Now().UnixNano()
@@ -120,7 +122,7 @@ func (c *syncDownloadCheck) verify(root, name string, index syncChecksumIndex) {
 		return
 	}
 	c.recordFile(st, "unavailable")
-	if c.Server != defaultMapSyncServer {
+	if c.Server == "" || c.Server != source {
 		return
 	}
 	expected := index.digest(c.ID, c.ServerSize)

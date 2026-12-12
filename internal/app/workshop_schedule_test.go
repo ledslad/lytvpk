@@ -8,6 +8,19 @@ import (
 	"time"
 )
 
+func TestMapBudgetSyncingDoesNotBlockOtherMaps(t *testing.T) {
+	old := mapBudget
+	t.Cleanup(func() { mapBudget = old })
+	mapBudget = &downloadBudget{}
+	client := &http.Client{Transport: workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{Request: r, StatusCode: 503, Header: http.Header{"X-Lytvpk-Cloud": {"syncing"}, "Retry-After": {"5"}}, Body: http.NoBody}, nil
+	})}
+	req, _ := http.NewRequest("GET", communityMapWebsite+"/d/a.vpk", nil)
+	if _, err := downloadRequest(client, req); err == nil || err.Error() != cloudSyncMessage || transientDownload(err) || !mapBudget.next.IsZero() {
+		t.Fatalf("unexpected sync response: %v, cooldown %v", err, mapBudget.next)
+	}
+}
+
 func TestMapBudgetRedirectAndLimit(t *testing.T) {
 	old := mapBudget
 	t.Cleanup(func() { mapBudget = old })

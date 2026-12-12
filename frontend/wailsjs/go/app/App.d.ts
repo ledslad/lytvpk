@@ -53,6 +53,10 @@ export function DeleteVPKFiles(arg1:Array<string>):Promise<void>;
 
 export function DoUpdate(arg1:string):Promise<string>;
 
+export function DownloadServerMap(arg1:string,arg2:string,arg3:boolean):Promise<app.ServerMapSyncResult>;
+
+export function DownloadServerMapGroup(arg1:string,arg2:string,arg3:Array<string>,arg4:boolean):Promise<app.ServerMapSyncResult>;
+
 export function ExecuteSnapshotRestore(arg1:string):Promise<app.SnapshotRestoreResult>;
 
 export function ExportServersToFile(arg1:string):Promise<string>;
@@ -146,6 +150,8 @@ export function GetServerMapSyncProtectionDetails():Promise<Record<string, app.S
 export function GetServerStorage():Promise<app.ServerStorage>;
 
 export function GetSnapshotDirectory():Promise<string>;
+
+export function GetSyncMapCover(arg1:string):Promise<string>;
 
 export function GetVPKFiles():Promise<Array<parser.VPKFile>>;
 
@@ -374,6 +380,8 @@ export function StartProblemModScan():Promise<app.ProblemModScanSession>;
 export function StartProblemModScanWithFixed(arg1:Array<string>):Promise<app.ProblemModScanSession>;
 
 export function StartServerMapSync(arg1:string,arg2:boolean,arg3:boolean):Promise<app.ServerMapSyncResult>;
+
+export function StreamServerMapSync(arg1:boolean,arg2:boolean,arg3:string):Promise<app.ServerMapSyncPreview>;
 
 export function SubmitProblemModScanResult(arg1:string):Promise<app.ProblemModScanSession>;
 

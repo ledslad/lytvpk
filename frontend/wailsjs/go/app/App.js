@@ -98,6 +98,14 @@ export function DoUpdate(arg1) {
   return window['go']['app']['App']['DoUpdate'](arg1);
 }
 
+export function DownloadServerMap(arg1, arg2, arg3) {
+  return window['go']['app']['App']['DownloadServerMap'](arg1, arg2, arg3);
+}
+
+export function DownloadServerMapGroup(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['DownloadServerMapGroup'](arg1, arg2, arg3, arg4);
+}
+
 export function ExecuteSnapshotRestore(arg1) {
   return window['go']['app']['App']['ExecuteSnapshotRestore'](arg1);
 }
@@ -284,6 +292,10 @@ export function GetServerStorage() {
 
 export function GetSnapshotDirectory() {
   return window['go']['app']['App']['GetSnapshotDirectory']();
+}
+
+export function GetSyncMapCover(arg1) {
+  return window['go']['app']['App']['GetSyncMapCover'](arg1);
 }
 
 export function GetVPKFiles() {
@@ -740,6 +752,10 @@ export function StartProblemModScanWithFixed(arg1) {
 
 export function StartServerMapSync(arg1, arg2, arg3) {
   return window['go']['app']['App']['StartServerMapSync'](arg1, arg2, arg3);
+}
+
+export function StreamServerMapSync(arg1, arg2, arg3) {
+  return window['go']['app']['App']['StreamServerMapSync'](arg1, arg2, arg3);
 }
 
 export function SubmitProblemModScanResult(arg1) {

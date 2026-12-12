@@ -23,6 +23,7 @@ func (a *App) loadDownloadTasks() error {
 	restored := make(map[string]*DownloadTask, len(records))
 	for _, record := range records {
 		task := record.Task
+		task.finishedAt = record.FinishedAt
 		task.syncDownload = record.SyncDownload || record.ServerMap != nil
 		if task.syncDownload {
 			task.syncCheck = record.SyncCheck

@@ -93,7 +93,7 @@ func (a *App) admitMCPWorkshopDownload(ctx context.Context, task *DownloadTask) 
 		return "", false, errMCPWorkshopDownloadRootChanged
 	}
 	task.rootDir = root
-	if id := activeWorkshopDownloadID(root, task.WorkshopID, false); id != "" {
+	if id := activeDownloadID(task); id != "" {
 		return id, false, nil
 	}
 	if task.policy == mcpWorkshopNoReplace && a.workshopDownloadPathWouldReplaceLocked(root, task.WorkshopID, filepath.Join(root, task.Filename)) {
@@ -123,23 +123,49 @@ func (a *App) admitMCPWorkshopDownload(ctx context.Context, task *DownloadTask) 
 	return task.ID, true, nil
 }
 
-func activeWorkshopDownloadID(root, workshopID string, mcpOnly bool) string {
-	if root == "" || !protocol.IsValidWorkshopID(workshopID) {
-		return ""
+func downloadOccupiesTarget(task *DownloadTask) bool {
+	if task.workerActive {
+		return true
 	}
+	switch task.Status {
+	case "pending", "selecting_ip", "downloading", "pausing", "paused", "cancelling", "failing", "finalizing":
+		return true
+	}
+	return false
+}
+
+func activeDownloadID(candidate *DownloadTask) string {
 	taskManager.mu.RLock()
 	defer taskManager.mu.RUnlock()
+	return activeDownloadIDLocked(candidate)
+}
 
+// Server URLs (and their synthetic task IDs) may change between attempts.
+// Compare the actual VPK destination as well as the individual Workshop ID.
+func activeDownloadIDLocked(candidate *DownloadTask) string {
+	workshop := protocol.IsValidWorkshopID(candidate.WorkshopID)
+	if candidate.rootDir == "" || !workshop && candidate.serverMap == nil {
+		return ""
+	}
 	var existing string
 	for _, task := range taskManager.tasks {
-		if task.WorkshopID != workshopID || !sameDownloadTaskPath(task.rootDir, root) || (mcpOnly && task.policy == "") {
+		if task == candidate || !downloadOccupiesTarget(task) || task.rootDir == "" {
 			continue
 		}
-		switch task.Status {
-		case "pending", "selecting_ip", "downloading", "pausing", "paused", "cancelling", "failing", "finalizing":
-			if existing == "" || task.ID < existing {
-				existing = task.ID
+		sameID := workshop && task.WorkshopID == candidate.WorkshopID
+		sameVPK := isVPKDownloadTaskPath(candidate.Filename) && strings.EqualFold(task.Filename, candidate.Filename)
+		if !sameID && !sameVPK {
+			continue
+		}
+		if !sameDownloadTaskPath(task.rootDir, candidate.rootDir) {
+			left, leftErr := os.Stat(task.rootDir)
+			right, rightErr := os.Stat(candidate.rootDir)
+			if leftErr != nil || rightErr != nil || !os.SameFile(left, right) {
+				continue
 			}
+		}
+		if existing == "" || task.ID < existing {
+			existing = task.ID
 		}
 	}
 	return existing

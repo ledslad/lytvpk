@@ -29,6 +29,12 @@ func finalizeSyncDownload(task *DownloadTask, temporaryPath string) (string, err
 	if task.serverMap != nil {
 		return finalizeServerMapDownload(task, temporaryPath, info)
 	}
+	if expected := task.syncCheck.WorkshopSize; expected > 0 && info.Size() != expected {
+		return "", fmt.Errorf("工坊下载文件大小不符：预期 %d，实际 %d", expected, info.Size())
+	}
+	if err := validateSyncVPK(temporaryPath); err != nil {
+		return "", err
+	}
 	filename := filepath.Base(task.Filename)
 	if filename != task.WorkshopID+".vpk" {
 		return "", fmt.Errorf("同步文件名必须为工坊 ID.vpk")

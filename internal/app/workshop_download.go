@@ -90,6 +90,9 @@ func (a *App) createCheckedTask(details WorkshopFileDetails, useOptimizedIP bool
 	ctx, cancel := context.WithCancel(context.Background())
 	task := newDownloadTask(details, rootDirectory, useOptimizedIP, cancel)
 	task.syncCheck = check
+	if syncDownload && serverMap == nil {
+		task.syncCheck.WorkshopSize = task.TotalSize
+	}
 	task.syncDownload = syncDownload
 	task.preserveExisting = preserveExisting
 	task.serverMap = serverMap
@@ -105,7 +108,7 @@ func (a *App) createCheckedTask(details WorkshopFileDetails, useOptimizedIP bool
 		cancel()
 		task.Status = "failed"
 		task.Error = "程序正在退出，无法开始新下载"
-	} else if existing := activeWorkshopDownloadID(task.rootDir, task.WorkshopID, true); existing != "" {
+	} else if existing := activeDownloadID(task); existing != "" {
 		a.downloadExitMu.Unlock()
 		cancel()
 		return existing

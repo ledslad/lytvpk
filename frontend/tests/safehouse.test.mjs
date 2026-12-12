@@ -61,13 +61,22 @@ async function fixture(t, initialRules = []) {
   state.events = {};
   state.checks = [];
   const services = {
+    GetSyncMapCover: async id => {
+      (state.coverCalls ??= []).push(id);
+      return `local-thumbnail:${id}`;
+    },
+    DownloadServerMapGroup: async (...args) => { state.group = args; return { queued: args[2].length }; },
     EventsOn: (name, fn) => { state.events[name] = fn; return () => delete state.events[name]; },
+    StreamServerMapSync: (serverOnly, cached) => cached
+      ? services.CheckServerMapSync(serverOnly, true) : services.PreviewServerMapSync(serverOnly, true),
     CheckServerMapSync: async (...args) => {
       state.checks.push(args);
       return structuredClone(state.plan || { id: "auto", directory: state.root, present: 1 });
     },
     ResumeDownloadTask: async id => { state.resumed = id; },
     PauseDownloadTask: async id => { state.paused = id; },
+    CancelDownloadTask: async id => { state.cancelled = id; },
+    DownloadServerMap: async (...args) => { state.single = args; return { queued: 1 }; },
     getConfig: () => state.config,
     saveConfig: async (patch) => Object.assign(state.config, patch),
     GetRootDirectory: async () => state.root,
@@ -123,6 +132,73 @@ async function fixture(t, initialRules = []) {
   const message = findAll(parent, (node) => node.className === "community-sync-message")[0];
   return { parent, page, doc, state, services, mounted, button, source, message, timer };
 }
+
+test("streamed preview is searchable and shows only the current check before approval", async t => {
+  const { services, state, parent, button } = await fixture(t);
+  const draft = { id: "", directory: state.root, server: state.config.mapSyncServer, present: 2,
+    map_cards: [{ id: "a", role: "main", group_id: "a", title: "Campaign" }, { id: "b", role: "dependency", group_id: "a" }],
+    installed: ["a", "b"].map(id => ({ id, filename: `${id}.vpk`, verification: "pending_check" })),
+    missing: [{ id: "missing", size_bytes: 4 }] };
+  let send, finish, eventName;
+  services.StreamServerMapSync = (serverOnly, cached, request) => {
+    assert.deepEqual([serverOnly, cached], [false, false]);
+    eventName = `map_sync_preview:${request}`;
+    send = state.events[eventName];
+    send({ preview: structuredClone(draft) });
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const checking = button("检查地图").emit("click");
+  assert.ok(button("进行中 2"));
+  assert.ok(button("同步地图").disabled);
+  assert.ok(button("下载").disabled);
+  const group = findAll(parent, n => n.className === "safehouse-campaign-head")[0];
+  send({ id: "b", state: "checking" });
+  assert.match(group.textContent, /正在校验… 1\/2/);
+  await button("查看分卷").emit("click");
+  const rows = findAll(parent, n => n.className === "safehouse-installed-row");
+  const row = rows.find(n => n.textContent.includes("b.vpk"));
+  assert.match(rows.find(n => n.textContent.includes("a.vpk")).textContent, /待校验/);
+  assert.equal(findAll(row, n => n.dataset.state === "checking").length, 1);
+  send({ id: "b", state: "verified" });
+  assert.match(row.textContent, /校验通过/);
+  assert.match(group.textContent, /待校验 1\/2/);
+  assert.ok(button("正常 1"));
+  assert.ok(button("进行中 1"));
+  const search = findAll(parent, n => n["aria-label"] === "搜索服务器地图")[0];
+  search.value = "a.vpk";
+  await search.emit("input");
+  send({ id: "a", state: "checking" });
+  assert.ok(button("全部 1"));
+  finish({ ...draft, id: "final", installed: draft.installed.map(f => ({ ...f, verification: "verified" })) });
+  await checking;
+  assert.equal(state.events[eventName], undefined);
+  assert.equal(search.value, "a.vpk");
+  assert.equal(button("同步地图").disabled, false);
+  assert.doesNotMatch(parent.textContent, /正在校验|待校验/);
+  await button("同步地图").emit("click");
+  assert.equal(state.started[0][0], "final");
+});
+
+test("changing directories discards late verification events and the old final plan", async t => {
+  const { services, mounted, state, parent, button } = await fixture(t);
+  const draft = { id: "", directory: state.root, installed: [{ id: "old", filename: "old.vpk", verification: "pending_check" }] };
+  let send, finish;
+  services.StreamServerMapSync = (_, cached, request) => {
+    send = state.events[`map_sync_preview:${request}`];
+    send({ preview: draft });
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const checking = button("检查地图").emit("click");
+  assert.match(parent.textContent, /old.vpk/);
+  state.root = "D:/Other/addons";
+  await mounted.updateContext();
+  send({ preview: draft });
+  send({ id: "old", state: "checking" });
+  finish({ ...draft, id: "stale" });
+  await checking;
+  assert.doesNotMatch(parent.textContent, /old.vpk|正在校验/);
+  assert.ok(button("同步地图").disabled);
+});
 
 test("local protection can be added and removed and invalidates a sync preview", async (t) => {
   const { parent, button, message } = await fixture(t);
@@ -213,22 +289,22 @@ test("server allowlist disables the existing cleanup choice", async (t) => {
   assert.deepEqual(state.started, [["approved", false, false]]);
 });
 
-test("safehouse requires a preview and keeps cleanup optional with folded details", async (t) => {
+test("removed files appear inline and opting out only keeps them for this sync", async (t) => {
   const { parent, state, button, message } = await fixture(t);
   assert.equal(button("同步地图").disabled, true);
   await button("同步地图").emit("click");
   assert.equal(state.started.length, 0);
   await button("预览变更").emit("click");
   assert.equal(button("同步地图").disabled, false);
-  assert.ok(button("下载并清理旧图"));
+  assert.ok(button("下载 1 个，清理 1 个旧图"));
   const details = findAll(parent, (node) => node.tagName === "details");
-  assert.equal(details.length, 1);
-  assert.equal(details[0].open, false);
-  assert.match(details[0].textContent, /Old campaign · old\.vpk · 512 B/);
+  assert.equal(details.length, 0);
+  assert.match(parent.textContent, /Old campaign.*old\.vpk.*512 B.*服务器已移除/);
   assert.match(parent.textContent, /Missing campaign.*未下载/);
   const cleanup = findAll(parent, (node) => node.type === "checkbox")[0];
   cleanup.checked = false;
   await cleanup.emit("change");
+  assert.match(parent.textContent, /服务器已移除 · 本次保留/);
   await button("下载 1 个文件").emit("click");
   assert.equal(state.confirmation, null);
   assert.deepEqual(state.started, [["preview-1", false, false]]);
@@ -304,7 +380,11 @@ test("verification defaults on without forcing server downloads and changes inva
 });
 
 test("editing the source invalidates the preview until the new source is saved", async (t) => {
-  const { state, source, button } = await fixture(t);
+  const { state, source, button, parent } = await fixture(t);
+  const verify = findAll(parent, node => node.id === "safehouse-verify-maps")[0];
+  const link = findAll(parent, node => node.className === "safehouse-map-link")[0];
+  assert.equal(verify.parent.textContent, "自动校验地图内容");
+  assert.equal(link.hidden, false);
   await button("预览变更").emit("click");
   source.value = "https://example.org";
   await source.emit("input");
@@ -314,6 +394,244 @@ test("editing the source invalidates the preview until the new source is saved",
   assert.equal(state.config.mapSyncServer, "example.org");
   assert.equal(button("预览变更").disabled, false);
   assert.equal(button("同步地图").disabled, true);
+  assert.equal(link.hidden, true);
+  assert.equal(verify.checked, true);
+  assert.equal(verify.disabled, false);
+  await button("预览变更").emit("click");
+  verify.checked = false;
+  await verify.emit("change");
+  assert.equal(button("同步地图").disabled, true);
+  await button("预览变更").emit("click");
+  assert.deepEqual(state.previewModes, [[false, true], [false, true], [false, false]]);
+});
+
+test("source presets and manual entry invalidate the old preview and keep verification enabled", async t => {
+  const { parent, source, state, button } = await fixture(t);
+  const select = findAll(parent, n => n["aria-label"] === "选择同步来源")[0];
+  const only = findAll(parent, n => n.id === "safehouse-server-download")[0];
+  assert.equal(select.value, "cd");
+  only.checked = true;
+  await button("检查地图").emit("click");
+  select.value = "gd";
+  await select.emit("change");
+  assert.equal(source.value, "gd.fastbot.top");
+  assert.equal(button("同步地图").disabled, true);
+  await button("保存").emit("click");
+  assert.equal(state.config.mapSyncServer, "gd.fastbot.top");
+  assert.equal(only.checked, false);
+  await button("检查地图").emit("click");
+  assert.deepEqual(state.previewModes.at(-1), [false, true]);
+  select.value = "custom";
+  await select.emit("change");
+  await button("保存").emit("click");
+  assert.equal(state.config.mapSyncServer, "gd.fastbot.top");
+  source.value = "https://maps.example.test/";
+  await source.emit("input");
+  await button("保存").emit("click");
+  assert.equal(state.config.mapSyncServer, "maps.example.test");
+});
+
+test("grouping follows explicit parents, preserves scroll and targets only the mismatching part", async t => {
+  const { parent, state, button } = await fixture(t);
+  const main = "2274787444", part = "2621559814";
+  state.plan = { id: "group", directory: state.root, verify_map_contents: true,
+    map_cards: [{ id: main, group_id: main, role: "main", workshop: main }, { id: part, group_id: main, role: "dependency", workshop: part }],
+    installed: [{ id: main, title: "深埋", filename: main+".vpk", verification: "verified" },
+      { id: "other", title: "深埋", filename: "other.vpk" }],
+    missing: [{ id: part, title: "深埋 Part 2", workshop_id: part, download_url: "https://example.test/part" }],
+    replacements: [{ name: part+".vpk" }] };
+  await button("检查地图").emit("click");
+  const list = findAll(parent, n => n.className === "safehouse-installed-list")[0];
+  assert.equal(list.children.length, 2);
+  list.scrollTop = 77;
+  await button("全部收起").emit("click");
+  assert.equal(list.scrollTop, 77);
+  assert.equal(findAll(parent, n => n["aria-label"] === "手动输入地图").length, 0);
+  assert.equal(button("查找地图"), undefined);
+  const search = findAll(parent, n => n["aria-label"] === "搜索服务器地图")[0];
+  search.value = part+".vpk";
+  await search.emit("input");
+  await button("全部展开").emit("click");
+  assert.equal(findAll(list, n => n.className === "safehouse-parts")[0].hidden, false);
+  assert.doesNotMatch(list.textContent, /other.vpk/);
+  await button("从服务器下载").emit("click");
+  assert.match(state.confirmation.message, /2621559814.vpk/);
+  assert.deepEqual(state.started, []);
+  assert.equal(state.previewModes.length, 1);
+});
+
+test("authors are normalized only on display for both campaign headers and singles", async t => {
+  const { state, parent, button } = await fixture(t);
+  const raw = " Gnome \u031a\u034b\u0312\u0300\u034b\u0342  ";
+  state.plan = { id: "authors", missing: [{id:"a"},{id:"b"},{id:"c"},{id:"d"}], map_cards: [
+    {id:"a", group_id:"a", role:"main", author_name:raw}, {id:"b", group_id:"a", role:"dependency"},
+    {id:"c", role:"single", author_name:raw}, {id:"d", role:"single", author_name:" Jose\u0301 "},
+  ] };
+  await button("检查地图").emit("click");
+  assert.equal(parent.textContent.match(/Gnome/g).length, 2);
+  assert.doesNotMatch(parent.textContent, /[\u0300-\u036f]{3,}/u);
+  assert.match(parent.textContent, /José/u);
+  assert.equal(state.plan.map_cards[0].author_name, raw);
+  assert.equal(state.plan.map_cards[2].author_name, raw);
+});
+
+function removedFixture(ids) {
+  return {id:"history", directory:"test", cleanup: ids.map(id => ({name:`${id}.vpk`, workshop_id:id === "part" ? "123456789" : "", size:120})),
+    removed_cards: ids.map(id => ({filename:`${id}.vpk`, id, group_id:"main", group_title:"原战役", group_workshop_id:"987654321",
+      group_size:2, part_total:2, role:id === "main" ? "main" : "dependency", part:id === "main" ? 1 : 2}))};
+}
+
+test("a whole retired campaign stays grouped; legacy entries stay single and opting out preserves both", async t => {
+  const {state, parent, button} = await fixture(t);
+  state.plan = removedFixture(["part", "main"]);
+  state.plan.cleanup.push({name:"legacy.vpk", title:"原战役"});
+  await button("检查地图").emit("click");
+  const list = findAll(parent, n => n.className === "safehouse-installed-list")[0];
+  assert.equal(list.children.length, 2);
+  const group = list.children.find(n => n.className === "safehouse-campaign");
+  assert.match(group.textContent, /原战役.*整组移除 2\/2.*地图包main.vpk.*依赖包part.vpk/s);
+  assert.doesNotMatch(group.textContent, /legacy|下载|补齐/);
+  assert.equal(findAll(group, n => n.textContent === "保留").length, 2);
+  const cleanup = findAll(parent, n => n.type === "checkbox")[0];
+  cleanup.checked = false;
+  await cleanup.emit("change");
+  assert.match(list.textContent, /本次保留 2 个/);
+  assert.equal(button("同步地图").hidden, true);
+  assert.deepEqual(state.started, []);
+});
+
+test("only the removed main or a single dependency keeps its historical parent, excluding protected files", async t => {
+  const {state, parent, button, services} = await fixture(t);
+  for (const id of ["main", "part"]) {
+    state.plan = removedFixture([id]);
+    state.plan.protected_cleanup = [{id:"protected.vpk",protection:"local", title:"hidden"}];
+    await button("预览变更").emit("click");
+    const group = findAll(parent,n => n.className === "safehouse-campaign")[0];
+    assert.match(group.textContent,/原战役.*部分移除 1\/2/);
+    assert.match(group.textContent,id === "main" ? /地图包main.vpk/ : /依赖包part.vpk/);
+    assert.doesNotMatch(parent.textContent,/protected.vpk|hidden|补齐/);
+    await button("全部收起").emit("click");
+    await button("全部展开").emit("click");
+  }
+  state.plan = {id:"protected", protected_cleanup:[{id:"part.vpk", protection:"local"}]};
+  await button("保留").emit("click");
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), ["123456789"]);
+  assert.doesNotMatch(parent.textContent,/原战役|part.vpk/);
+});
+
+test("retired groups never leak into a reinstalled campaign or its group download", async t => {
+  const {state, parent, button} = await fixture(t);
+  state.plan = {...removedFixture(["part"]), missing:[{id:"main"},{id:"new"}], map_cards:[
+    {id:"main", group_id:"main", role:"main", title:"新战役"}, {id:"new", group_id:"main", role:"dependency"},
+  ]};
+  await button("检查地图").emit("click");
+  const groups = findAll(parent, n => n.className === "safehouse-campaign");
+  assert.equal(groups.length, 2);
+  assert.doesNotMatch(groups[0].textContent,/原战役|part.vpk/);
+  assert.doesNotMatch(groups[1].textContent,/新战役|补齐/);
+  await button("补齐本组 2").emit("click");
+  assert.deepEqual(state.group,["history", "main", ["main", "new"], false]);
+  assert.deepEqual(state.started, []);
+});
+
+test("removed maps use local Workshop IDs, reusing covers across rechecks", async t => {
+  const previous = globalThis.IntersectionObserver;
+  const observed = new Set();
+  let intersect;
+  globalThis.IntersectionObserver = class {
+    constructor(fn) { intersect = fn; }
+    observe(node) { observed.add(node); }
+    unobserve(node) { observed.delete(node); }
+    disconnect() { observed.clear(); }
+  };
+  t.after(() => { globalThis.IntersectionObserver = previous; });
+  const { state, parent, button } = await fixture(t);
+  state.plan = { id: "removed", directory: state.root, cleanup: [
+    { name: "3478461158.vpk", title: "虚伪黎明 PART1" },
+    { name: "renamed.vpk", workshop_id: "3478934394", title: "虚伪黎明 PART2" },
+    { name: "2859914637.vpk", title: "WASHER" }, { name: "not-a-workshop-map.vpk" },
+  ] };
+  for (let i = 0; i < 2; i++) {
+    await button("预览变更").emit("click");
+    assert.equal(observed.size, 3);
+    intersect([...observed].map(target => ({ target, isIntersecting: true })));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(findAll(parent, n => n.tagName === "img").length, 3);
+  }
+  assert.deepEqual(state.coverCalls.sort(), ["2859914637", "3478461158", "3478934394"]);
+});
+
+test("Next controls grouping and part order, without Workshop or title inference", async t => {
+  const { state, parent, button } = await fixture(t);
+  const dark = ["575658578", "575665201", "575670582", "575676711", "947357881"];
+  const deep = ["2274787444", "2621559814"];
+  const ids = [dark[3], deep[1], dark[1], dark[4], dark[2], dark[0], deep[0], "121086524"];
+  state.plan = { id: "actual", directory: state.root,
+    missing: ids.map(id => ({ id, title: id, workshop_id: id })),
+    map_cards: ids.map(id => {
+      const group = dark.includes(id) ? dark : deep.includes(id) ? deep : [id];
+      return { id, group_id: group[0], workshop: "99999999", part: group.indexOf(id)+1, part_total: group.length,
+        role: group.length === 1 ? "single" : id === group[0] ? "main" : "dependency",
+        chapter_count: 5, title: dark.includes(id) ? "Dark Wood Part 9" : deep.includes(id) ? "Buried Deep" : "Urban Flight" };
+    }) };
+  await button("检查地图").emit("click");
+  await new Promise(resolve => setImmediate(resolve));
+  const list = findAll(parent, n => n.className === "safehouse-installed-list")[0];
+  assert.equal(list.children.length, 3);
+  const wood = list.children.find(n => n.textContent.includes("Dark Wood"));
+  assert.deepEqual(findAll(wood, n => n.className === "safehouse-part-number").map(n => n.textContent), dark.map((_, i) => `PART ${i+1}/5`));
+  assert.match(list.textContent, /Buried Deep.*PART 1.*PART 2/s);
+  assert.equal(findAll(list, n => n.className === "safehouse-installed-row").length, 8);
+  await button("补齐本组 5").emit("click");
+  assert.deepEqual(state.group, ["actual", dark[0], dark, false]);
+  assert.equal(state.confirmation, null);
+  assert.equal(state.started.length, 0);
+});
+
+test("a scoped group confirms manual files and excludes repairs, shared resources and hidden targets", async t => {
+  const { state, parent, button } = await fixture(t);
+  state.plan = { id: "scope", directory: state.root,
+    missing: [{ id: "chapter", workshop_id: "123456789" }, { id: "resource", download_url: "https://example.test/resource" },
+      { id: "replace", download_url: "https://example.test/replace" }, { id: "shared" }],
+    replacements: [{name:"replace.vpk"}], cleanup: [{name:"old.vpk"}],
+    map_cards: ["chapter", "resource", "replace", "shared"].map(id => ({ id, group_id: "chapter", title: "Same name",
+      role: id === "chapter" ? "main" : id === "shared" ? "shared" : "dependency" })) };
+  await button("检查地图").emit("click");
+  const search = findAll(parent, n => n["aria-label"] === "搜索服务器地图")[0];
+  search.value = "resource.vpk";
+  await search.emit("input");
+  assert.equal(button("补齐本组 2").hidden, true);
+  search.value = "";
+  await search.emit("input");
+  assert.equal(button("补齐本组 2").hidden, false);
+  await button("补齐本组 2").emit("click");
+  assert.equal(state.group, undefined);
+  assert.match(state.confirmation.message, /chapter.vpk.*resource.vpk/);
+  assert.doesNotMatch(state.confirmation.message, /replace.vpk|shared.vpk|old.vpk/);
+  await state.confirmation.confirm();
+  assert.deepEqual(state.group, ["scope", "chapter", ["chapter", "resource"], true]);
+  assert.deepEqual(state.started, []);
+});
+
+test("current map artwork falls back to its own server and never queries retired covers", async t => {
+  const { state, parent, button, mounted } = await fixture(t);
+  const thumbnail = "https://cd.fastbot.top/api/public/maps/test/thumbnail?v=1";
+  state.plan = { id: "covers", server: "cd.fastbot.top", directory: state.root,
+    missing: [{ id: "test", workshop_id: "123456789" }],
+    map_cards: [{ id: "test", role: "single", title: "Test campaign", author_name: "Tester", chapter_count: 3, cover: "local-thumbnail:test", thumbnail }] };
+  await button("检查地图").emit("click");
+  await mounted.refreshStatuses();
+  assert.match(parent.textContent, /Tester.*3 关/);
+  const images = findAll(parent, n => n.tagName === "img");
+  assert.equal(images.length, 2);
+  for (const image of images) {
+    assert.equal(image.src, "local-thumbnail:test");
+    await image.emit("error");
+    assert.equal(image.src, thumbnail);
+    await image.emit("error");
+    assert.equal(image.hidden, true);
+  }
+  assert.equal(state.coverCalls, undefined);
 });
 
 test("changing addons directory invalidates the previous preview", async (t) => {
@@ -385,6 +703,8 @@ test("status refresh belongs to the safehouse page and server connections remain
   timer.callback();
   assert.equal(state.statusCalls, 1);
   const connect = findAll(parent, (node) => node.tagName === "button" && node.textContent === "加入服务器");
+  assert.equal(connect.length, 2);
+  assert.ok(connect.every(node => node.classList.contains("btn-primary")));
   await connect[0].emit("click");
   await connect[1].emit("click");
   assert.deepEqual(state.connected, ["cd.fastbot.top", "gd.fastbot.top"]);
@@ -413,7 +733,7 @@ for (const [name, missing] of [["no downloads", []], ["Workshop only", [{ id: "w
     };
     state.result = { queued: missing.length, quarantined: 1 };
     await button("预览变更").emit("click");
-    await button(missing.length ? "下载并清理旧图" : "清理旧图").emit("click");
+    await button(missing.length ? "下载 1 个，清理 1 个旧图" : "清理旧图").emit("click");
     assert.deepEqual(state.started, []);
     assert.match(state.confirmation.message, /先隔离 1 个旧图/);
     await state.confirmation.confirm();
@@ -472,6 +792,19 @@ test("installed map rows show real names, sizes and verification, never just a m
   assert.doesNotMatch(parent.textContent, /地图已同步|广州增城/);
 });
 
+test("cloud sync waits for the affected version without offering a repair", async t => {
+  const { parent, button, state } = await fixture(t);
+  state.plan = { id: "sync", directory: state.root, present: 2, installed: [
+    { id: "a", filename: "a.vpk", verification: "verified" },
+    { id: "b", filename: "b.vpk", verification: "syncing" },
+  ] };
+  await button("检查地图").emit("click");
+  const rows = findAll(parent, node => node.className === "safehouse-installed-row");
+  assert.match(rows[0].textContent, /b.vpk.*服务器同步中.*重新检查/);
+  assert.match(parent.textContent, /服务器同步中 1/);
+  assert.doesNotMatch(parent.textContent, /从服务器下载|地图文件已齐全|需手动核对/);
+});
+
 test("a hash mismatch is local to the affected row and never triggers a replacement", async t => {
   const { parent, button, state } = await fixture(t);
   state.plan = { id: "hash", directory: state.root, present: 3, installed: [
@@ -505,6 +838,18 @@ test("searching installed parts only filters the visible rows", async t => {
   assert.deepEqual(state.started, []);
 });
 
+test("retry shows the server source and starts only the checked plan", async t => {
+  const { parent, state, button } = await fixture(t);
+  state.plan = { id: "server-retry", directory: state.root, failed_ids: ["part"],
+    missing: [{ id: "part", workshop_id: "123456789", download_url: "https://example.test/d/part.vpk" }] };
+  await button("预览变更").emit("click");
+  assert.equal(button("同步地图").textContent, "重试服务器下载 1 个文件");
+  assert.match(parent.textContent, /part.vpk.*来源：服务器/);
+  assert.deepEqual(state.started, []);
+  await button("同步地图").emit("click");
+  assert.deepEqual(state.started, [["server-retry", true, false]]);
+});
+
 test("automatic verification can be turned off without starting failed downloads", async t => {
   const { parent, state, doc, page, button } = await fixture(t);
   page.className = "page-view active";
@@ -531,11 +876,12 @@ test("one sorted list, one confirmed repair, no bulk download or cleanup", async
   assert.equal(button("下载任务"), undefined);
   assert.ok(button("重新检查"));
   const rows = findAll(parent, node => node.className === "safehouse-installed-row");
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 5);
   assert.match(rows[0].textContent, /Part2.vpk.*校验不一致.*从服务器下载/);
   assert.match(rows[1].textContent, /new.vpk.*Steam.*未下载/);
-  assert.match(rows[2].textContent, /nohash.vpk.*暂无法校验/);
-  assert.match(rows[3].textContent, /ok.vpk.*校验通过/);
+  assert.match(rows[2].textContent, /old.vpk.*服务器已移除/);
+  assert.match(rows[3].textContent, /nohash.vpk.*暂无法校验/);
+  assert.match(rows[4].textContent, /ok.vpk.*校验通过/);
   await button("从服务器下载").emit("click");
   assert.match(state.confirmation.title, /从服务器下载并替换/);
   assert.equal(state.repaired, undefined);
@@ -560,6 +906,165 @@ test("unrelated downloads allow single repair but consent cannot outlive the pre
   assert.equal(state.repaired, undefined);
 });
 
+test("one searchable list keeps filters and scroll, including hidden queue updates", async t => {
+  const { parent, state, button } = await fixture(t);
+  state.plan = { id: "mix", directory: state.root,
+    missing: [{ id: "part10", title: "地图 Part 10" }, { id: "part2", title: "地图 Part 2" }, { id: "failed" }], failed_ids: ["failed"],
+    in_progress: [{ id: "task", map_id: "queued", title: "下载地图", status: "pending" }],
+    cleanup: [{ name: "old.vpk", title: "旧地图", workshop_id: "987654321" }],
+    installed: [{ id: "ok", filename: "ok.vpk", verification: "verified" }] };
+  await button("检查地图").emit("click");
+  const rows = () => findAll(parent, n => n.className === "safehouse-installed-row");
+  assert.deepEqual(rows().map(row => row.children[0].children[0].textContent), ["failed.vpk", "地图 Part 2", "地图 Part 10", "下载地图", "旧地图", "ok.vpk"]);
+  await button("取消").emit("click");
+  assert.equal(state.cancelled, "task");
+  await button("待移除 1").emit("click");
+  assert.ok(button("全部：下载 3 个，清理 1 个旧图"));
+  await button("同步地图").emit("click");
+  assert.match(state.confirmation.message, /筛选结果之外/);
+  const search = findAll(parent, n => n["aria-label"] === "搜索服务器地图")[0];
+  search.value = "987654321";
+  await search.emit("input");
+  const list = findAll(parent, n => n.className === "safehouse-installed-list")[0];
+  list.scrollTop = 84;
+  await button("重新检查").emit("click");
+  assert.equal(list.scrollTop, 84);
+  assert.equal(search.value, "987654321");
+  assert.equal(button("待移除 1")["aria-pressed"], "true");
+  assert.equal(rows().length, 1);
+  assert.match(rows()[0].textContent, /旧地图.*服务器已移除/);
+  state.events.task_progress({ id: "task", status: "downloading", progress: 72 });
+  search.value = "";
+  await search.emit("input");
+  await button("进行中 1").emit("click");
+  assert.match(rows()[0].textContent, /queued.vpk.*72%/);
+  assert.equal(button("取消").hidden, true);
+  assert.deepEqual(state.started, []);
+});
+
+test("keep defaults to Workshop ID; retired protected files only appear in protection", async t => {
+  const { parent, state, button, services } = await fixture(t);
+  const name = "renamed.vpk";
+  state.plan = { id: "before", cleanup: [{ name, title: "WASHER", workshop_id: "2859914637" }] };
+  await button("检查地图").emit("click");
+  state.plan = { id: "protected", present: 2, installed: [1, 2].map(i => ({ id: `part${i}`, filename: `part${i}.vpk`, verification: "verified" })),
+    protected_cleanup: [{ id: name, title: "WASHER", protection: "local" }, { id: "other.vpk", protection: "filename" }] };
+  await button("保留").emit("click");
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), ["2859914637"]);
+  assert.doesNotMatch(parent.textContent, /WASHER|renamed.vpk|other.vpk|已保留|部分文件已跳过/);
+  assert.match(parent.textContent, /地图校验通过.*全部 2.*正常 2/);
+  assert.equal(button("同步地图").hidden, true);
+  await button("保护名单").emit("click");
+  assert.match(parent.textContent, /WASHER.*按工坊 ID.*2859914637.*renamed.vpk/);
+  state.plan = { id: "after", cleanup: [{ name }] };
+  await button("取消保护").emit("click");
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), []);
+  await button("同步概览").emit("click");
+  await button("检查地图").emit("click");
+  assert.ok(button("清理旧图"));
+  assert.deepEqual(state.started, []);
+});
+
+test("keep falls back to the filename, while active protected maps and pending cleanup conflicts remain visible", async t => {
+  const { state, button, services, parent } = await fixture(t);
+  state.plan = { id: "before", cleanup: [{ name: "local.vpk", workshop_id: "invalid" }] };
+  await button("检查地图").emit("click");
+  state.plan = { id: "after", unresolved: [{ id: "current", protection: "local" }], protected_cleanup: [
+    { id: "local.vpk", protection: "filename" }, { id: "blocked.vpk", source_problem: "任务占用" }, { id: "server.vpk", protection: "server" }] };
+  await button("保留").emit("click");
+  assert.deepEqual(await services.GetServerMapSyncProtectedFiles(), ["local.vpk"]);
+  assert.doesNotMatch(parent.textContent, /local.vpk/);
+  assert.match(parent.textContent, /current.vpk.*管理保护/);
+  assert.match(parent.textContent, /blocked.vpk.*任务占用/);
+  assert.match(parent.textContent, /server.vpk.*已保护/);
+  assert.equal(button("取消保护"), undefined);
+});
+
+test("download and retry are scoped to the selected file and manual source needs confirmation", async t => {
+  const { state, button } = await fixture(t);
+  state.plan = { id: "plan", cleanup: [{ name: "old.vpk" }], failed_ids: ["steam"], missing: [
+    { id: "steam", workshop_id: "123456789" }, { id: "web", download_url: "https://example.test/web.vpk" }] };
+  await button("检查地图").emit("click");
+  await button("重试").emit("click");
+  assert.deepEqual(state.single, ["plan", "steam", false]);
+  await button("检查地图").emit("click");
+  await button("下载").emit("click");
+  assert.match(state.confirmation.message, /仅从服务器下载 web.vpk/);
+  await state.confirmation.confirm();
+  assert.deepEqual(state.single, ["plan", "web", true]);
+  assert.deepEqual(state.started, []);
+});
+
+test("a changed preview keeps the library while refreshing and never replays a download", async t => {
+  const { services, state, button, parent, message } = await fixture(t);
+  state.plan = { id: "before", directory: state.root, missing: [{ id: "part" }, { id: "other" }] };
+  await button("检查地图").emit("click");
+  const search = findAll(parent, n => n["aria-label"] === "搜索服务器地图")[0];
+  const list = findAll(parent, n => n.className === "safehouse-installed-list")[0];
+  search.value = "part";
+  await search.emit("input");
+  list.scrollTop = 67;
+  const original = list.children[0];
+  let attempts = 0;
+  services.DownloadServerMap = async () => {
+    attempts++;
+    throw "SYNC_PREVIEW_CHANGED: 服务器清单、本机文件或待处理任务已改变，请重新检查后执行";
+  };
+  const refresh = Promise.withResolvers();
+  services.CheckServerMapSync = () => refresh.promise;
+  const action = button("下载").emit("click");
+  await Promise.resolve();
+  assert.equal(list.children[0], original);
+  assert.match(list.textContent, /part.vpk/);
+  assert.ok(button("下载").disabled);
+  assert.notEqual(message.dataset.state, "error");
+  refresh.resolve({ ...state.plan, id: "after", missing: [{ id: "part", title: "New version" }] });
+  await action;
+  assert.equal(attempts, 1);
+  assert.equal(search.value, "part");
+  assert.equal(list.scrollTop, 67);
+  assert.match(list.textContent, /New version/);
+  assert.equal(button("下载").disabled, false);
+  assert.match(message.textContent, /本次未执行/);
+  assert.notEqual(message.dataset.state, "error");
+});
+
+test("failed refresh or submission keeps the last rows read-only, successful queueing keeps them too", async t => {
+  const { services, state, button, parent, message } = await fixture(t);
+  state.plan = { id: "ready", directory: state.root, missing: [{ id: "part" }] };
+  await button("检查地图").emit("click");
+  await button("下载").emit("click");
+  assert.ok(button("下载").disabled);
+  assert.match(parent.textContent, /part.vpk/);
+  await button("检查地图").emit("click");
+  services.DownloadServerMap = async () => { throw new Error("SYNC_PREVIEW_CHANGED: 预览已过期"); };
+  services.CheckServerMapSync = async () => { throw new Error("网络超时"); };
+  await button("下载").emit("click");
+  assert.match(message.textContent, /网络超时/);
+  assert.match(parent.textContent, /part.vpk/);
+  assert.ok(button("下载").disabled);
+  await button("检查地图").emit("click");
+  services.DownloadServerMap = async () => { throw new Error("解析工坊缺图失败"); };
+  await button("下载").emit("click");
+  assert.match(message.textContent, /解析工坊缺图失败/);
+  assert.match(parent.textContent, /part.vpk/);
+  assert.ok(button("下载").disabled);
+});
+
+test("a locked sidecar marks the affected VPK and blocks stale actions until recheck", async t => {
+  const { parent, state, button, services, message } = await fixture(t);
+  services.RepairServerMap = async () => { throw new Error("文件「part.meta」正在被占用。请退出游戏"); };
+  state.plan = { id: "lock", missing: [{ id: "part", download_url: "https://example.test/part.vpk" }], replacements: [{ name: "Part.vpk" }] };
+  await button("检查地图").emit("click");
+  await button("从服务器下载").emit("click");
+  await state.confirmation.confirm();
+  assert.match(message.textContent, /part.meta/);
+  assert.match(parent.textContent, /Part.vpk.*文件被占用/);
+  assert.equal(button("同步地图").disabled, true);
+  await button("检查地图").emit("click");
+  assert.equal(button("从服务器下载").disabled, false);
+});
+
 test("a paused download does not hide cleanup or a repair of another file", async t => {
   const { button, state, parent } = await fixture(t);
   state.plan = { id: "independent", busy_downloads: true, cleanup: [{ name: "old.vpk" }],
@@ -567,7 +1072,7 @@ test("a paused download does not hide cleanup or a repair of another file", asyn
     missing: [{ id: "part", download_url: "https://example.test/d/part.vpk" }], replacements: [{ name: "part.vpk" }] };
   await button("检查地图").emit("click");
   assert.ok(button("下载、替换并清理旧图"));
-  assert.match(parent.textContent, /待下载 1 · 待清理 1 · 已暂停 1/);
+  assert.match(parent.textContent, /待替换 1 · 待移除 1 · 已暂停 1/);
   await button("继续").emit("click");
   assert.equal(state.resumed, "a");
   await button("从服务器下载").emit("click");

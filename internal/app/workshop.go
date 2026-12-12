@@ -77,6 +77,7 @@ type DownloadTask struct {
 	syncDownload     bool
 	preserveExisting bool
 	workerActive     bool
+	finishedAt       int64
 	serverMap        *ServerSyncMap
 	syncCheck        syncDownloadCheck
 	policy           workshopDownloadPolicy
@@ -125,6 +126,7 @@ func (a *App) CancelDownloadTask(taskID string) error {
 		}
 	case "paused":
 		task.Status = "cancelled"
+		task.finishedAt = time.Now().UnixNano()
 		task.Error = "Cancelled by user"
 		task.Notice = ""
 		if task.transfer != nil {
@@ -255,10 +257,16 @@ func (a *App) ResumeDownloadTask(taskID string) error {
 		a.downloadPersistMu.Unlock()
 		return fmt.Errorf("download task not found")
 	}
-	if task.Status != "paused" {
+	if task.Status != "paused" || task.workerActive {
+		status := task.Status
 		taskManager.mu.Unlock()
 		a.downloadPersistMu.Unlock()
-		return fmt.Errorf("task cannot be resumed while %s", task.Status)
+		return fmt.Errorf("task cannot be resumed while %s", status)
+	}
+	if activeDownloadIDLocked(task) != "" {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("已有相同文件的下载任务，请查看下载列表")
 	}
 	if task.rootDir == "" || currentRoot == "" || !strings.EqualFold(filepath.Clean(currentRoot), filepath.Clean(task.rootDir)) {
 		taskManager.mu.Unlock()
@@ -319,9 +327,15 @@ func (a *App) RetryDownloadTask(taskID string) error {
 		return fmt.Errorf("download task not found")
 	}
 	if task.workerActive || (task.Status != "failed" && task.Status != "cancelled") {
+		status := task.Status
 		taskManager.mu.Unlock()
 		a.downloadPersistMu.Unlock()
-		return fmt.Errorf("task cannot be retried while %s", task.Status)
+		return fmt.Errorf("task cannot be retried while %s", status)
+	}
+	if activeDownloadIDLocked(task) != "" {
+		taskManager.mu.Unlock()
+		a.downloadPersistMu.Unlock()
+		return fmt.Errorf("已有相同文件的下载任务，请查看下载列表")
 	}
 	if task.rootDir == "" || currentRoot == "" || !strings.EqualFold(filepath.Clean(currentRoot), filepath.Clean(task.rootDir)) {
 		taskManager.mu.Unlock()
@@ -343,6 +357,7 @@ func (a *App) RetryDownloadTask(taskID string) error {
 	}
 
 	// Reset task state
+	task.finishedAt = 0
 	task.workerActive = true
 	task.Status = "pending"
 	task.Progress = 0

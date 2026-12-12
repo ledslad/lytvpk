@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -16,24 +17,35 @@ func TestMapSyncPostCheckAfterDownload(t *testing.T) {
 	root := t.TempDir()
 	a := newPersistentDownloadTestApp(root, t.TempDir())
 	a.rootDir = root
+	_, fixture := syncFinalizeFixture(t, root)
+	payload, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(payload))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "4")
-		fmt.Fprint(w, "file")
+		w.Header().Set("Content-Length", fmt.Sprint(size))
+		_, _ = w.Write(payload)
 	}))
 	defer server.Close()
 	index := syncChecksumIndex{}
 	var manifest serverSyncManifest
-	for i, expected := range []string{"file", "diff", ""} {
+	for i, expected := range [][]byte{payload, []byte("diff"), nil} {
 		id := fmt.Sprint(123456789 + i)
-		manifest.Maps = append(manifest.Maps, ServerSyncMap{ID: id, WorkshopID: id, Size: 4})
-		if expected != "" {
-			index[id+".vpk"] = syncChecksumEntry{Size: 4, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(expected)))}
+		serverSize := size
+		if i == 1 {
+			serverSize = int64(len(expected)) // A different server version must not block Steam installation.
+		}
+		manifest.Maps = append(manifest.Maps, ServerSyncMap{ID: id, WorkshopID: id, Size: serverSize})
+		if expected != nil {
+			index[id+".vpk"] = syncChecksumEntry{Size: serverSize, SHA256: fmt.Sprintf("%x", sha256.Sum256(expected))}
 		}
 	}
+	a.syncChecks.server = defaultMapSyncServer
 	a.syncChecks.index = index
 	a.syncChecks.expires = time.Now().Add(time.Minute)
 	for _, m := range manifest.Maps {
-		details := WorkshopFileDetails{PublishedFileId: m.ID, Filename: m.ID + ".vpk", FileUrl: server.URL + "/" + m.ID + ".vpk", FileSize: "4"}
+		details := WorkshopFileDetails{PublishedFileId: m.ID, Filename: m.ID + ".vpk", FileUrl: server.URL + "/" + m.ID + ".vpk", FileSize: fmt.Sprint(size)}
 		a.createCheckedTask(details, false, true, nil, root, false, newSyncCheck(defaultMapSyncServer, m))
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -69,7 +81,7 @@ func TestMapSyncPostCheckAfterDownload(t *testing.T) {
 	if len(p.Missing)+len(p.Replacements)+len(p.Cleanup) != 0 || p.ID != originalID {
 		t.Fatal("postcheck changed approved operations")
 	}
-	if data, err := os.ReadFile(filepath.Join(root, "123456790.vpk")); err != nil || string(data) != "file" {
+	if data, err := os.ReadFile(filepath.Join(root, "123456790.vpk")); err != nil || !bytes.Equal(data, payload) {
 		t.Fatal("mismatch changed the installed file")
 	}
 	records, err := a.readDownloadTaskStore()
@@ -77,7 +89,7 @@ func TestMapSyncPostCheckAfterDownload(t *testing.T) {
 		t.Fatalf("task persistence: %v", err)
 	}
 	for _, r := range records {
-		if r.SyncCheck.ExpectedSHA256 != index[r.SyncCheck.ID+".vpk"].SHA256 {
+		if r.SyncCheck.ExpectedSHA256 != index[r.SyncCheck.ID+".vpk"].SHA256 || r.SyncCheck.WorkshopSize != size {
 			t.Fatal("server digest missing from saved check", r.SyncCheck)
 		}
 		if r.SyncCheck.CheckedAt == 0 {
@@ -123,7 +135,7 @@ func TestMapSyncHashNeverUsesAnotherServerOrInvalidIndex(t *testing.T) {
 		{defaultMapSyncServer, 5, digest, "unavailable"}, {defaultMapSyncServer, 4, digest, "mismatch"},
 	} {
 		c := newSyncCheck(tc.server, ServerSyncMap{ID: "part", Size: 4})
-		c.verify(root, "part.vpk", syncChecksumIndex{"part.vpk": {Size: tc.size, SHA256: tc.hash}})
+		c.verify(root, "part.vpk", defaultMapSyncServer, syncChecksumIndex{"part.vpk": {Size: tc.size, SHA256: tc.hash}})
 		if c.State != tc.want {
 			t.Fatalf("%v: got %s", tc, c.State)
 		}

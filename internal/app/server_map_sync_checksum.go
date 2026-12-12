@@ -9,40 +9,96 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"vpk-manager/internal/platform/protocol"
 )
 
-const syncChecksumsURL = communityMapWebsite + "/api/v1/map-checksums"
+const syncChecksumsPath = "/api/v1/map-checksums"
+const cloudSyncMessage = "服务器地图正在同步，请稍后重新检查"
 
 type syncChecksumEntry struct {
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
+	CloudSyncing bool   `json:"cloud_syncing"`
+	Name         string `json:"name"`
+	Size         int64  `json:"size"`
+	SHA256       string `json:"sha256"`
 }
 
 type syncChecksumIndex map[string]syncChecksumEntry
 
-func fetchSyncChecksums(client *http.Client) (syncChecksumIndex, error) {
+func syncSourceClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
+}
+
+// A nil manifest means a download just finished. Refresh the active files only,
+// without fetching deletion history or using another server's catalog.
+func fetchSyncChecksums(client *http.Client, server string, manifest *serverSyncManifest) (syncChecksumIndex, error) {
+	host, err := normalizeMapSyncServer(server)
+	if err != nil || host != server {
+		return nil, errors.New("地图校验来源无效")
+	}
+	base := "https://" + host
+	if manifest == nil {
+		current, err := fetchCurrentSyncMaps(client, base)
+		if err != nil {
+			return nil, err
+		}
+		manifest = &current
+	}
+	// Never fill a partial library snapshot from another version or Share.
+	library := server == communityMapServer || slices.ContainsFunc(manifest.Maps, func(m ServerSyncMap) bool {
+		return m.hasLibrary || m.card.SHA256 != ""
+	})
+	var separate syncChecksumIndex
+	if !library && len(manifest.Maps) > 0 && !slices.ContainsFunc(manifest.Maps, func(m ServerSyncMap) bool { return m.SHA256 != "" }) {
+		separate, err = fetchChecksumFiles(client, base)
+		if err != nil {
+			return nil, err
+		}
+	}
+	current := make(syncChecksumIndex, len(manifest.Maps))
+	for _, m := range manifest.Maps {
+		sum := m.SHA256
+		if library {
+			sum = m.card.SHA256
+		} else if separate != nil {
+			sum = separate.digest(m.ID, m.Size)
+		}
+		current.add(syncChecksumEntry{Name: m.ID + ".vpk", Size: m.Size, SHA256: sum})
+	}
+	return current, nil
+}
+
+func fetchChecksumFiles(client *http.Client, base string) (syncChecksumIndex, error) {
 	var index struct {
 		Files []syncChecksumEntry `json:"files"`
 	}
-	if err := syncJSON(client, syncChecksumsURL, &index); err != nil {
-		return nil, fmt.Errorf("无法获取成都下载站的地图校验清单：%w", err)
+	if err := syncJSON(client, base+syncChecksumsPath, &index); err != nil {
+		return nil, fmt.Errorf("无法获取地图校验清单：%w", err)
 	}
 	if index.Files == nil {
-		return nil, errors.New("成都下载站返回的地图校验清单不完整")
+		return nil, errors.New("地图校验清单不完整")
 	}
 	byName := make(syncChecksumIndex, len(index.Files))
 	for _, file := range index.Files {
-		key := strings.ToLower(file.Name)
-		if _, exists := byName[key]; exists {
-			file = syncChecksumEntry{}
-		}
-		byName[key] = file
+		byName.add(file)
 	}
 	return byName, nil
+}
+
+func (index syncChecksumIndex) add(file syncChecksumEntry) {
+	key := strings.ToLower(file.Name)
+	if _, exists := index[key]; exists || !validServerMapFilename(file.Name) {
+		file = syncChecksumEntry{}
+	}
+	index[key] = file
 }
 
 func (index syncChecksumIndex) digest(id string, size int64) string {
@@ -54,28 +110,42 @@ func (index syncChecksumIndex) digest(id string, size int64) string {
 	return hex.EncodeToString(decoded)
 }
 
-func attachServerMapChecksums(client *http.Client, manifest *serverSyncManifest) error {
-	for i := range manifest.Maps {
-		manifest.Maps[i].SHA256 = ""
-	}
+func attachServerMapChecksums(client *http.Client, server string, manifest *serverSyncManifest) error {
 	if len(manifest.Maps) == 0 {
 		return nil
 	}
-	index, err := fetchSyncChecksums(client)
+	index, err := fetchSyncChecksums(client, server, manifest)
+	var share syncChecksumIndex
+	if server == communityMapServer && err == nil {
+		share, err = fetchChecksumFiles(client, communityMapWebsite)
+	}
+	applySyncChecksums(manifest, index, share)
+	return err
+}
+
+func applySyncChecksums(manifest *serverSyncManifest, index, share syncChecksumIndex) {
 	for i := range manifest.Maps {
 		remote := &manifest.Maps[i]
 		remote.SHA256 = index.digest(remote.ID, remote.Size)
-		if remote.DownloadURL == "" {
+		shareSum := share.digest(remote.ID, remote.Size)
+		// A pending cloud copy may not yet have the right size or a catalog link.
+		switch {
+		case share[strings.ToLower(remote.ID+".vpk")].CloudSyncing:
+			remote.SourceProblem = cloudSyncMessage
+		case remote.DownloadURL == "":
 			continue
-		}
-		if remote.SHA256 != "" {
+		case remote.SHA256 == "":
+			remote.SourceProblem = "当前服务器未提供有效的地图校验值"
+		case shareSum == "":
+			remote.SourceProblem = "成都下载站暂无该版本的有效校验值"
+		case shareSum != remote.SHA256:
+			remote.SourceProblem = "成都下载站与当前服务器的地图版本不一致，暂不自动下载"
+		default:
 			remote.DownloadURL += "?sha256=" + remote.SHA256
 			continue
 		}
 		remote.DownloadURL = ""
-		remote.SourceProblem = "成都下载站暂无该版本的有效校验值"
 	}
-	return err
 }
 
 type syncFileDigest struct {
@@ -84,6 +154,32 @@ type syncFileDigest struct {
 }
 
 type syncFileDigests map[string]syncFileDigest
+
+// Copy only live file versions. A pending check belongs to its download task,
+// never to a cached manifest. The final digest is compared to the current server.
+func (cache *syncManifestCache) refreshDigests(local []ServerSyncLocal, tasks []*DownloadTask, includeDownloads bool) {
+	next := make(syncFileDigests, len(cache.digests))
+	for _, file := range local {
+		item, ok := cache.digests[file.Name]
+		if ok && item.sum != "" && item.size == file.Size && item.modified == file.Modified {
+			next[file.Name] = item
+		}
+	}
+	cache.digests = next
+	if !includeDownloads {
+		return
+	}
+	latest := make(map[string]int64)
+	for _, task := range tasks {
+		c := task.syncCheck
+		if task.Status != "completed" || !task.syncDownload || c.Server != cache.server || !strings.EqualFold(task.rootDir, cache.root) ||
+			c.CheckedAt < cache.checksSince.UnixNano() || c.CheckedAt <= latest[task.Filename] || (c.digest == "" && c.State != "checking") {
+			continue
+		}
+		latest[task.Filename] = c.CheckedAt
+		next[task.Filename] = syncFileDigest{c.Size, c.Modified, c.digest}
+	}
+}
 
 func (cache syncFileDigests) digest(root string, file ServerSyncLocal) (string, error) {
 	if item, ok := cache[file.Name]; ok && item.size == file.Size && item.modified == file.Modified {
@@ -96,10 +192,21 @@ func (cache syncFileDigests) digest(root string, file ServerSyncLocal) (string, 
 	return sum, err
 }
 
-func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing ServerSyncLocal, cache syncFileDigests) {
+type syncVerification struct {
+	digests     syncFileDigests
+	deferHashes bool
+	report      func(syncPreviewUpdate) bool
+}
+
+func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing ServerSyncLocal, verification syncVerification) {
+	cache := verification.digests
+	var checking bool
 	record := func(state string) {
 		plan.recordInstalled(remote, existing)
 		plan.Installed[len(plan.Installed)-1].Verification = state
+		if checking {
+			verification.report(syncPreviewUpdate{ID: remote.ID, State: state})
+		}
 	}
 	trustedID := existing.WorkshopID == "" || (protocol.IsValidWorkshopID(remote.WorkshopID) && (existing.WorkshopID == remote.ID || existing.WorkshopID == remote.WorkshopID))
 	if !trustedID {
@@ -108,13 +215,29 @@ func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing Ser
 		return
 	}
 	if remote.SHA256 == "" {
-		record("unavailable")
+		if remote.SourceProblem == cloudSyncMessage {
+			record("syncing")
+		} else {
+			record("unavailable")
+		}
 		return
 	}
 	if existing.Size == remote.Size {
-		if item, ok := cache[existing.Name]; ok && item.sum == "" && item.size == existing.Size && item.modified == existing.Modified {
+		item, ok := cache[existing.Name]
+		cached := ok && item.size == existing.Size && item.modified == existing.Modified
+		if cached && item.sum == "" {
 			record("checking")
 			return
+		}
+		if !cached && verification.deferHashes {
+			record("pending_check")
+			return
+		}
+		if !cached && verification.report != nil {
+			if !verification.report(syncPreviewUpdate{ID: remote.ID, State: "checking"}) {
+				return // Superseded previews are discarded by previewSync.
+			}
+			checking = true
 		}
 		sum, err := cache.digest(plan.Directory, existing)
 		if err != nil {
@@ -127,6 +250,10 @@ func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing Ser
 		}
 		plan.localChecksums[existing.Name] = sum
 	}
+	if remote.SourceProblem == cloudSyncMessage {
+		record("syncing")
+		return
+	}
 	if plan.AllowlistEnabled || remote.DownloadURL == "" || !strings.EqualFold(existing.Name, remote.ID+".vpk") {
 		record("mismatch")
 		return
@@ -134,12 +261,15 @@ func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing Ser
 	plan.Replacements = append(plan.Replacements, existing)
 	plan.Missing = append(plan.Missing, remote)
 	plan.Bytes += remote.Size
+	if checking {
+		verification.report(syncPreviewUpdate{ID: remote.ID, State: "mismatch"})
+	}
 }
 
 // Narrow a copy of the approved plan. Never accept a client-supplied path or URL.
 func (p *serverMapSyncPlan) selectRepair(id string) error {
 	invalid := errors.New("该地图不可单独替换，请重新检查")
-	if p.Server != defaultMapSyncServer || p.AllowlistEnabled {
+	if p.Server != communityMapServer || p.AllowlistEnabled {
 		return invalid
 	}
 	var download *ServerSyncMap
@@ -147,7 +277,7 @@ func (p *serverMapSyncPlan) selectRepair(id string) error {
 	for i := range p.Missing {
 		m := &p.Missing[i]
 		if m.ID == id {
-			if download != nil || m.DownloadURL == "" || (p.VerifyMapContents && m.SHA256 == "") {
+			if download != nil || m.DownloadURL == "" || m.SHA256 == "" {
 				return invalid
 			}
 			download = m

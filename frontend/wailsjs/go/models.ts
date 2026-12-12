@@ -34,6 +34,7 @@ export namespace app {
 	    name: string;
 	    server_name: string;
 	    map: string;
+	    map_id?: string;
 	    map_title: string;
 	    chapter: number;
 	    chapter_count: number;
@@ -52,6 +53,7 @@ export namespace app {
 	        this.name = source["name"];
 	        this.server_name = source["server_name"];
 	        this.map = source["map"];
+	        this.map_id = source["map_id"];
 	        this.map_title = source["map_title"];
 	        this.chapter = source["chapter"];
 	        this.chapter_count = source["chapter_count"];
@@ -1186,6 +1188,7 @@ export namespace app {
 	    size_bytes: number;
 	    download_url?: string;
 	    source_problem?: string;
+	    protection?: string;
 	    sha256?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1201,6 +1204,7 @@ export namespace app {
 	        this.size_bytes = source["size_bytes"];
 	        this.download_url = source["download_url"];
 	        this.source_problem = source["source_problem"];
+	        this.protection = source["protection"];
 	        this.sha256 = source["sha256"];
 	    }
 	}
@@ -1252,7 +1256,79 @@ export namespace app {
 	        this.size = source["size"];
 	    }
 	}
+	export class SyncMapCard {
+	    id: string;
+	    group_id: string;
+	    role: string;
+	    part: number;
+	    part_total: number;
+	    workshop?: string;
+	    title?: string;
+	    author_name?: string;
+	    chapter_count?: number;
+	    campaigns?: string[];
+	    preview_url?: string;
+	    thumbnail_version?: string;
+	    sha256?: string;
+	    cover?: string;
+	    thumbnail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncMapCard(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.group_id = source["group_id"];
+	        this.role = source["role"];
+	        this.part = source["part"];
+	        this.part_total = source["part_total"];
+	        this.workshop = source["workshop"];
+	        this.title = source["title"];
+	        this.author_name = source["author_name"];
+	        this.chapter_count = source["chapter_count"];
+	        this.campaigns = source["campaigns"];
+	        this.preview_url = source["preview_url"];
+	        this.thumbnail_version = source["thumbnail_version"];
+	        this.sha256 = source["sha256"];
+	        this.cover = source["cover"];
+	        this.thumbnail = source["thumbnail"];
+	    }
+	}
+	export class SyncRemovedCard {
+	    filename: string;
+	    id: string;
+	    group_id: string;
+	    group_title: string;
+	    group_workshop_id: string;
+	    group_size: number;
+	    role: string;
+	    part: number;
+	    part_total: number;
+	    title: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncRemovedCard(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.filename = source["filename"];
+	        this.id = source["id"];
+	        this.group_id = source["group_id"];
+	        this.group_title = source["group_title"];
+	        this.group_workshop_id = source["group_workshop_id"];
+	        this.group_size = source["group_size"];
+	        this.role = source["role"];
+	        this.part = source["part"];
+	        this.part_total = source["part_total"];
+	        this.title = source["title"];
+	    }
+	}
 	export class ServerMapSyncPreview {
+	    removed_cards?: SyncRemovedCard[];
+	    map_cards?: SyncMapCard[];
 	    installed: SyncInstalledMap[];
 	    in_progress: SyncMapTransfer[];
 	    failed_ids: string[];
@@ -1278,6 +1354,8 @@ export namespace app {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.removed_cards = this.convertValues(source["removed_cards"], SyncRemovedCard);
+	        this.map_cards = this.convertValues(source["map_cards"], SyncMapCard);
 	        this.installed = this.convertValues(source["installed"], SyncInstalledMap);
 	        this.in_progress = this.convertValues(source["in_progress"], SyncMapTransfer);
 	        this.failed_ids = source["failed_ids"];
@@ -1993,6 +2071,8 @@ export namespace app {
 		    return a;
 		}
 	}
+	
+	
 	
 	
 	

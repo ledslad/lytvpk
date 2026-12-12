@@ -270,6 +270,16 @@ func (a *App) downloadSingle(ctx context.Context, task *DownloadTask, downloadUR
 	} else if resp.ContentLength >= 0 {
 		total = resp.ContentLength
 	}
+	// Keep the source size independent of progress and the CD server version.
+	if task.syncDownload {
+		expected := task.syncCheck.WorkshopSize
+		if task.serverMap != nil {
+			expected = task.serverMap.Size
+		}
+		if expected > 0 && (total > 0 || resp.ContentLength == 0) && total != expected {
+			return "", "", fmt.Errorf("下载源文件大小不符：预期 %d，返回 %d，请重新检查地图", expected, total)
+		}
+	}
 	if total == 0 {
 		taskManager.mu.RLock()
 		total = task.TotalSize

@@ -29,20 +29,20 @@ function remaining(task) {
   return seconds < 60 ? `约 ${seconds} 秒` : `约 ${Math.ceil(seconds / 60)} 分钟`;
 }
 
-export function createMapProgress(element, button, onAction) {
-  const list = element("div", "safehouse-transfers");
+export function createMapProgress(element, button, onAction, onCancel) {
   const rows = new Map();
-  function update(task) {
-    const row = rows.get(task.id);
+  function update(event) {
+    const row = rows.get(event.id);
     if (!row) return;
+    const previous = transferLabel(row.task);
+    const task = Object.assign(row.task, event);
+    if (event.status && !event.notice) task.notice = "";
     const percent = Math.max(0, Math.min(100, Number(task.progress) || 0));
     const downloading = task.status === "downloading";
     const paused = task.status === "paused";
     const label = transferLabel(task);
     const retrying = label === labels.retrying;
-    const changed = transferLabel(row.task) !== label;
-    row.task.status = task.status;
-    row.task.notice = task.notice;
+    const changed = previous !== label;
     row.status.textContent = label + (downloading || paused ? ` · ${percent}%` : "");
     row.progress.hidden = !downloading && !paused;
     row.progress.value = percent;
@@ -51,29 +51,26 @@ export function createMapProgress(element, button, onAction) {
     row.action.hidden = !(paused || downloading || task.status === "pending" || task.status === "selecting_ip");
     row.action.textContent = paused ? "继续" : "暂停";
     row.action.setAttribute("aria-label", row.action.textContent + " " + row.name);
-    row.paused = paused;
+    row.cancel.hidden = task.status !== "pending";
     return changed;
   }
-  function render(items) {
-    rows.clear();
-    list.replaceChildren();
-    for (const task of items) {
-      const name = task.title && task.map_id && task.title !== task.map_id ? `${task.title} · ${task.map_id}` : task.map_id || task.title;
-      const entry = element("div", "safehouse-transfer");
-      const status = element("span", "safehouse-transfer-status");
-      const progress = element("progress");
-      progress.max = 100;
-      progress.setAttribute("aria-label", name);
-      const info = element("small");
-      const action = button("", () => onAction(task.id, rows.get(task.id)?.paused));
-      entry.append(element("strong", "", name), status, action, progress, info);
-      list.append(entry);
-      rows.set(task.id, { task, name, status, progress, info, action });
-      update(task);
-    }
+  function attach(entry, controls, task) {
+    const name = task.map_id || task.title;
+    const status = element("span", "safehouse-transfer-status");
+    const progress = element("progress");
+    progress.max = 100;
+    progress.setAttribute("aria-label", name);
+    const info = element("small", "safehouse-transfer-info");
+    const action = button("", () => onAction(task.id, task.status === "paused"));
+    const cancel = button("取消", () => onCancel(task.id));
+    cancel.setAttribute("aria-label", `取消排队 ${name}`);
+    controls.append(status, action, cancel);
+    entry.append(progress, info);
+    rows.set(task.id, { task, name, status, progress, info, action, cancel });
+    update(task);
   }
   function setBusy(value) {
-    for (const row of rows.values()) row.action.disabled = value;
+    for (const row of rows.values()) row.action.disabled = row.cancel.disabled = value;
   }
-  return { list, render, update, setBusy };
+  return { attach, clear: () => rows.clear(), update, setBusy };
 }

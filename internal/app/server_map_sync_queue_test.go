@@ -60,7 +60,8 @@ func TestMapSyncCleanupDuringOtherDownloads(t *testing.T) {
 
 func TestMapSyncMovesOnlySkipSameDirectoryTargets(t *testing.T) {
 	root := t.TempDir()
-	file := ServerSyncMap{ID: "part", DownloadURL: "https://example.test/part.vpk", Size: 14}
+	sum := strings.Repeat("a", 64)
+	file := ServerSyncMap{ID: "part", DownloadURL: communityMapWebsite + "/d/part.vpk?sha256=" + sum, SHA256: sum, Size: 14}
 	build := func(tasks ...*DownloadTask) serverMapSyncPlan {
 		p := serverMapSyncPlan{ServerMapSyncPreview: ServerMapSyncPreview{
 			ID: "preview", Directory: root, Server: defaultMapSyncServer,
@@ -75,6 +76,10 @@ func TestMapSyncMovesOnlySkipSameDirectoryTargets(t *testing.T) {
 	p := build(other, failed)
 	if p.ID != "preview" || len(p.Cleanup) != 1 || p.selectRepair("part") != nil {
 		t.Fatalf("unrelated task blocked a move: %+v", p)
+	}
+	p.Missing[0].SHA256 = ""
+	if p.selectRepair("part") == nil {
+		t.Fatal("repair without a verified checksum")
 	}
 	paused := &DownloadTask{rootDir: root, WorkshopID: "123456789", Status: "paused"}
 	p = build(paused)

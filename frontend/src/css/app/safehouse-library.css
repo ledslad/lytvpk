@@ -1,0 +1,182 @@
+.safehouse-page .page-body { background: #f6f8fc; overflow: hidden; container-type: size; }
+html.dark-mode .safehouse-page .page-body { background: #15191f; }
+.community-sync-view {
+  --primary: #1768de;
+  --primary-dark: #105aca;
+  --primary-50: #edf5ff;
+  --primary-100: #e2eeff;
+  --primary-200: #c5dbfb;
+  --safehouse-border: #e1e7ef;
+  --safehouse-accent-text: var(--primary);
+  --safehouse-soft: #f8fafd;
+  --text-primary: #192b43;
+  --text-secondary: #62738b;
+  max-width: 1280px;
+  height: 100%;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  margin-inline: auto;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+/* The server strip and tools keep their natural height. Only the remaining
+   space belongs to the list, including when Windows scales the controls. */
+.community-map-sync { grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+.community-sync-view :is(.safehouse-sync-workspace,.safehouse-sync-preview,.safehouse-preview-pane:not([hidden]),.safehouse-installed) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.safehouse-sync-settings { max-height: 45%; overflow: auto; flex: none; }
+.safehouse-sync-preview { overflow: auto; }
+.safehouse-sync-preview > .community-sync-message { flex: none; max-height: 22%; overflow: auto; }
+.safehouse-sync-preview .safehouse-preview-pane:not(:has(.safehouse-installed)) { overflow: auto; }
+.safehouse-sync-toolbar, .safehouse-installed-header { flex: none; }
+.safehouse-installed { min-height: 90px; }
+html.dark-mode .community-sync-view {
+  --primary-50: #223d5b;
+  --primary-100: #263d58;
+  --primary-200: #436181;
+  --safehouse-accent-text: #82baff;
+  --safehouse-surface: #20252d;
+  --safehouse-soft: #242b34;
+  --safehouse-border: #353e4a;
+  --text-primary: #e6edf7;
+  --text-secondary: #a0aec1;
+}
+.community-sync-view .btn { border-radius: 6px; box-shadow: none; font-weight: 500; }
+.community-sync-view .safehouse-header-actions .btn { border-color: transparent; }
+.safehouse-brand-mark { border-radius: 8px; color: var(--safehouse-accent-text); }
+.community-server-card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 15px 18px;
+}
+.community-server-card .safehouse-scenery {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+  inset: 0 0 0 46%;
+  z-index: -1;
+  background: center / cover no-repeat;
+  mask-image: linear-gradient(to right, transparent, #000 72%);
+}
+.safehouse-scenery img { width: 100%; height: 100%; object-fit: cover; }
+.community-server-card[data-region="cd"] .safehouse-scenery { background-image: linear-gradient(135deg, #e5a24812, #e5845138); }
+.community-server-card[data-region="gd"] .safehouse-scenery { background-image: linear-gradient(135deg, #3283d512, #2baea538); }
+.community-server-card .community-server-heading, .community-server-footer { justify-content: flex-start; align-items: center; flex-wrap: wrap; }
+.community-server-symbol { display: none; }
+.community-server-copy strong { font-size: 17px; }
+.community-server-card > * { max-width: 59%; }
+.community-server-state, .community-server-card .community-server-state[data-state="online"] { padding: 0; background: transparent; font-size: 12px; }
+.community-server-card .community-server-map { font-size: 14px; font-weight: 550; }
+.community-server-map small { display: inline; margin-left: 6px; }
+.community-server-address { gap: 4px; }
+.community-server-mode { display: none; }
+.community-server-info { font-size: 12px; }
+.community-server-card .community-server-footer .btn { min-height: 31px; border: 0; box-shadow: none; }
+.safehouse-sync-header { border-bottom: 1px solid var(--safehouse-border); }
+.safehouse-sync-header .safehouse-preview-tabs { border: 0; }
+.community-sync-view .safehouse-preview-tabs .btn { padding: 9px 10px 12px; font-size: 14px; }
+.community-sync-view .safehouse-sync-header .community-sync-actions .btn { background: transparent; border-color: transparent; box-shadow: none; }
+.community-sync-view .safehouse-sync-header .safehouse-source-summary { color: var(--text-primary); white-space: normal; }
+.safehouse-source-summary .safehouse-icon { width: 14px; }
+.safehouse-sync-settings { border: 1px solid var(--safehouse-border); }
+.safehouse-sync-settings .safehouse-source-field, .safehouse-sync-settings .map-sync-source-row { max-width: 670px; }
+.safehouse-sync-settings .map-sync-source-row { flex-wrap: wrap; }
+.safehouse-sync-settings .map-sync-source-row input { flex: 1 1 200px; }
+.safehouse-sync-settings .map-sync-source-row select { flex: 0 1 192px; cursor: pointer; }
+.safehouse-map-search { display: flex; align-items: center; position: relative; flex: 1 1 220px; max-width: 380px; }
+.safehouse-map-search .safehouse-icon { position: absolute; left: 11px; width: 15px; color: var(--text-secondary); }
+.community-sync-view .safehouse-map-search .form-input { padding-left: 34px; background: var(--safehouse-surface); }
+.safehouse-sync-totals { margin-left: auto; }
+.safehouse-sync-headline { font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+.safehouse-sync-headline:empty { display: none; }
+.community-sync-view .safehouse-installed-header .btn { background: transparent; border: none; color: var(--text-secondary); min-height: 28px; padding: 3px 7px; font-size: 13px; }
+.safehouse-preview-pane { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.safehouse-installed-header { padding: 0 0 8px; }
+.safehouse-installed-list { flex: 1; min-height: 0; border: none; padding-right: 3px; max-height: none; overscroll-behavior: contain; }
+.safehouse-installed-list > li { border: 1px solid var(--safehouse-border); border-radius: 8px; margin-bottom: 10px; background: var(--safehouse-surface); overflow: hidden; }
+.safehouse-installed-row, .safehouse-campaign-head {
+  display: grid;
+  grid-template-columns: 18px 92px minmax(0,1fr) minmax(116px,17%) 89px 30px 137px;
+  align-items: center;
+  gap: 6px 13px;
+  padding: 13px 16px;
+  font-size: 13px;
+}
+.safehouse-campaign[data-open="true"] .safehouse-campaign-head { background: var(--safehouse-soft); }
+.safehouse-cover {
+  grid-area: 1 / 2;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1.52;
+  display: grid;
+  place-items: center;
+  background: var(--primary-50);
+  color: var(--safehouse-accent-text);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.safehouse-cover img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.safehouse-file-name { grid-area: 1 / 3; min-width: 0; overflow-wrap: anywhere; }
+.community-sync-view .safehouse-file-name strong { font-size: 15px; font-weight: 600; }
+.safehouse-file-name small { display: block; color: var(--text-secondary); font-size: 12px; margin-top: 3px; }
+.safehouse-installed-size { grid-area: 1 / 5; color: var(--text-primary); font-weight: 550; }
+.safehouse-map-controls { display: contents; }
+.safehouse-installed-state, .safehouse-transfer-status { grid-area: 1 / 4; overflow-wrap: anywhere; }
+.safehouse-map-controls .btn, .safehouse-view-parts, .safehouse-part-action { grid-area: 1 / 7; justify-self: end; }
+.safehouse-map-controls .btn + .btn:not([hidden]) { grid-row: 2; }
+.community-sync-view .safehouse-map-controls .btn:not(:disabled), .community-sync-view .safehouse-view-parts:not(:disabled) { background: var(--primary-50); color: var(--safehouse-accent-text); border-color: transparent; }
+.community-sync-view .safehouse-map-controls [data-state="mismatch"] + .btn:not(:disabled) { background: var(--primary); color: white; }
+.safehouse-installed-row .safehouse-icon { width: 15px; height: 15px; }
+.safehouse-installed-row progress { grid-area: 2 / 2 / auto / 6; }
+.safehouse-transfer-info { grid-area: 3 / 2 / auto / -1; }
+.community-sync-view .btn:is(.safehouse-fold,.safehouse-detail) { background: transparent; border: none; box-shadow: none; padding: 0; min-height: 30px; }
+.safehouse-fold { grid-area: 1 / 1; }
+.safehouse-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.safehouse-detail { grid-area: 1 / 6; }
+.safehouse-parts { padding: 0; margin: 0; list-style: none; }
+.safehouse-parts .safehouse-installed-row { border-top: 1px solid var(--safehouse-border); padding-block: 8px; }
+.safehouse-parts .safehouse-file-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.safehouse-parts .safehouse-file-name strong { font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.safehouse-part-number { grid-area: 1 / 2; font-size: 12px; font-weight: 550; }
+.safehouse-part-type { padding: 2px 7px; border-radius: 4px; font-size: 12px; color: var(--text-secondary); background: var(--safehouse-soft); }
+.safehouse-part-type[data-main="true"] { color: var(--safehouse-accent-text); background: var(--primary-50); }
+.community-sync-view .safehouse-parts .safehouse-map-controls .btn:not(:disabled) { background: transparent; color: var(--safehouse-accent-text); min-height: 30px; padding-block: 4px; }
+@container (max-height: 680px) {
+  .community-sync-view, .community-map-sync, .safehouse-sync-preview, .safehouse-preview-pane:not([hidden]) { gap: 7px; }
+  .community-server-cards .community-server-card { padding-block: 8px; }
+  .community-server-body { padding: 4px 0; }
+  .community-server-map small { display: none; }
+  .community-sync-view .safehouse-preview-tabs .btn { padding-block: 5px; }
+  .safehouse-installed-header { padding-bottom: 4px; }
+}
+@container (max-height: 480px) or (max-width: 620px) {
+  .community-sync-view { grid-template-rows: auto minmax(0, auto) minmax(150px, 1fr); overflow: auto; gap: 6px; }
+  .community-server-cards { max-height: 115px; overflow: auto; }
+  .community-map-sync { overflow: auto; }
+  .safehouse-sync-workspace { overflow: auto; }
+  .safehouse-sync-workspace > .safehouse-sync-preview { flex: 1 0 150px; }
+}
+@container (max-width: 910px) {
+  .safehouse-installed-row, .safehouse-campaign-head { grid-template-columns: 16px 72px minmax(0,1fr) 110px 78px 22px 132px; padding-inline: 10px; column-gap: 8px; }
+  .community-server-card { padding: 12px; }
+  .community-server-card > * { max-width: 68%; }
+  .community-server-card .safehouse-scenery { left: 58%; }
+  .community-server-copy strong { font-size: 15px; }
+}
+@container (max-width: 720px) {
+  .safehouse-installed-row, .safehouse-campaign-head { grid-template-columns: 16px 68px minmax(0,1fr) 26px auto; }
+  .safehouse-installed-row > .safehouse-file-name, .safehouse-file-name { grid-area: 1 / 3 / auto / 5; }
+  .safehouse-installed-size { grid-area: 1 / 5; text-align: right; }
+  .safehouse-installed-state, .safehouse-transfer-status { grid-area: 2 / 2 / auto / 4; }
+  .safehouse-detail { grid-area: 2 / 4; }
+  .safehouse-map-controls .btn, .safehouse-view-parts, .safehouse-part-action { grid-area: 2 / 5; }
+  .safehouse-map-controls .btn + .btn:not([hidden]) { grid-row: 3; }
+  .safehouse-installed-row progress { grid-area: 3 / 2 / auto / 4; }
+  .safehouse-transfer-info { grid-row: 4; }
+  .safehouse-map-search { max-width: none; }
+  .safehouse-sync-toolbar .community-sync-actions { margin-left: auto; }
+}

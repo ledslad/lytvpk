@@ -160,43 +160,60 @@
 .community-sync-view .community-sync-message[data-state="error"],
 .community-server-state[data-state="error"] { color: var(--danger); }
 .safehouse-sync-totals { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.safehouse-sync-totals:empty, .community-sync-lists:empty { display: none; }
-.safehouse-transfers:empty, .safehouse-transfer small:empty { display: none; }
+.safehouse-sync-totals:empty, .safehouse-transfer-info:empty { display: none; }
 .safehouse-installed { min-width: 0; }
 .safehouse-installed-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 4px 0 9px; }
-.safehouse-installed-header h4 { font-size: 13px; font-weight: 550; color: var(--text-secondary); }
-.community-sync-view .safehouse-installed-header input { max-width: 265px; }
+.safehouse-map-filters { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.community-sync-view .safehouse-map-filters .btn {
+  border: 0; box-shadow: none; padding: 5px 9px; min-height: 30px; border-radius: 6px;
+  background: transparent; color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.community-sync-view .safehouse-map-filters .btn:hover { background: var(--safehouse-soft); }
+.community-sync-view .safehouse-map-filters .btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--safehouse-accent-text) 11%, var(--safehouse-surface));
+  color: var(--safehouse-accent-text); font-weight: 600;
+}
+.community-sync-view .safehouse-installed-header input { flex: 1 1 180px; max-width: 265px; min-width: 0; }
 .safehouse-installed-list { margin: 0; padding: 0; list-style: none; max-height: clamp(250px, 45vh, 560px); overflow-y: auto; border-block: 1px solid var(--safehouse-border); }
-.safehouse-installed-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 28px; padding: 12px 8px; font-size: 13px; }
+.safehouse-installed-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(220px, 32%); align-items: center; gap: 4px 16px; padding: 11px 8px; font-size: 13px; }
 .safehouse-installed-row + .safehouse-installed-row { border-top: 1px solid var(--safehouse-border); }
 .safehouse-installed-row:hover { background: var(--safehouse-soft); }
 .safehouse-installed-row strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .safehouse-installed-row small { display: block; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.safehouse-installed-size { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.safehouse-installed-size { color: var(--text-secondary); font-variant-numeric: tabular-nums; text-align: right; }
 .safehouse-map-controls { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
 .community-sync-view .safehouse-map-controls .btn { min-height: 30px; padding: 4px 10px; color: var(--safehouse-accent-text); font-size: 13px; }
 .safehouse-installed-state { color: #237852; font-weight: 550; }
 .safehouse-installed-state[data-state="verified"]::before { content: "✓"; margin-right: 5px; }
 html.dark-mode .safehouse-installed-state { color: #7bdcb3; }
-.community-sync-view .safehouse-installed-state:is([data-state="mismatch"], [data-state="last_mismatch"], [data-state="failed"]) { color: var(--danger); }
+.community-sync-view .safehouse-installed-state:is([data-state="mismatch"], [data-state="last_mismatch"], [data-state="failed"], [data-state="locked"]) { color: var(--danger); }
+.community-sync-view .safehouse-installed-state:is([data-state="removed"], [data-state="manual"], [data-state="syncing"]) { color: #995508; }
+html.dark-mode .community-sync-view .safehouse-installed-state:is([data-state="removed"], [data-state="manual"], [data-state="syncing"]) { color: #f9bd68; }
+.community-sync-view .safehouse-installed-state:is([data-state="protected"], [data-state="kept"]) { color: var(--text-secondary); }
 .community-sync-view .safehouse-installed-state[data-state="missing"] { color: var(--safehouse-accent-text); }
-.community-sync-view .safehouse-installed-state:is([data-state="present"], [data-state="last_verified"], [data-state="unavailable"], [data-state="checking"]) { color: var(--text-secondary); }
+.community-sync-view .safehouse-installed-state:is([data-state="present"], [data-state="last_verified"], [data-state="unavailable"], [data-state="pending_check"]) { color: var(--text-secondary); }
+.community-sync-view .safehouse-installed-state[data-state="checking"] { color: var(--safehouse-accent-text); }
+.safehouse-installed-state[data-state="checking"]::before {
+  content: "";
+  display: inline-block;
+  width: .8em;
+  height: .8em;
+  margin-right: 6px;
+  vertical-align: -.1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: safehouse-check-spin .8s linear infinite;
+}
+@keyframes safehouse-check-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .safehouse-installed-state[data-state="checking"]::before { animation: none; }
+}
 .safehouse-installed-state[data-state="mismatch"]::before { content: "!"; margin-right: 5px; }
 .safehouse-installed-empty { padding: 16px 8px; color: var(--text-secondary); }
-.safehouse-transfers { max-height: clamp(230px, 42vh, 520px); overflow: auto; background: var(--safehouse-surface); border-radius: 8px; }
-.safehouse-transfer { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 12px; align-items: center; padding: 10px 14px; font-variant-numeric: tabular-nums; }
-.safehouse-transfer + .safehouse-transfer { border-top: 1px solid var(--safehouse-border); }
-.safehouse-transfer strong { overflow-wrap: anywhere; font-size: 13px; font-weight: 600; }
-.safehouse-transfer-status { color: var(--safehouse-accent-text); font-size: 12px; }
-.community-sync-view .safehouse-transfer .btn { min-height: 28px; padding: 4px 9px; }
-.safehouse-transfer progress { grid-column: 1 / -1; width: 100%; height: 6px; accent-color: var(--primary); }
-.safehouse-transfer small { grid-column: 1 / -1; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.community-sync-lists { display: grid; gap: 5px; }
-.community-sync-list { border: 1px solid var(--safehouse-border); border-radius: 8px; background: var(--safehouse-surface); font-size: 12px; }
-.community-sync-list summary { cursor: pointer; padding: 6px 9px; color: var(--text-secondary); }
-.community-sync-list[open] summary { border-bottom: 1px solid var(--safehouse-border); }
-.community-sync-list ul { max-height: 200px; overflow: auto; padding: 8px 16px 8px 30px; margin: 0; }
-.community-sync-list li { margin: 5px 0; overflow-wrap: anywhere; }
+.safehouse-transfer-status { color: var(--safehouse-accent-text); font-variant-numeric: tabular-nums; }
+.safehouse-installed-row progress { grid-column: 1 / -1; width: 100%; height: 6px; accent-color: var(--primary); }
+.safehouse-transfer-info { grid-column: 1 / -1; font-variant-numeric: tabular-nums; }
 .safehouse-trash-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .community-sync-view .safehouse-trash-search { flex: 1 1 180px; width: auto; }
 .safehouse-trash-summary { color: var(--text-secondary); font-size: 12px; }
@@ -230,8 +247,9 @@ html.dark-mode .community-sync-view .safehouse-preview-tabs .btn[aria-pressed="t
   .community-server-cards { grid-template-columns: minmax(0, 1fr); }
   .community-sync-view { gap: 10px; }
   .community-server-heading { flex-wrap: wrap; }
-  .safehouse-transfer { grid-template-columns: minmax(0, 1fr) auto; }
-  .safehouse-transfer strong { grid-column: 1 / -1; }
+  .safehouse-installed-size { text-align: left; }
+  .safehouse-map-controls { gap: 6px; max-width: 64cqw; }
+  .community-sync-view .safehouse-installed-header input { max-width: 100%; }
   .safehouse-sync-toolbar > .community-sync-actions { width: 100%; }
   .safehouse-sync-toolbar > .community-sync-actions > .btn { flex: 1; }
   .community-sync-view .safehouse-preview-tabs .btn { padding-inline: 5px; }

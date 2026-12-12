@@ -149,7 +149,7 @@ func TestWorkshopProtectionMatchesRenamedFileAndNumericFilenameCanBeChosen(t *te
 
 func TestServerAllowlistManifestSkipsDeletionRequests(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != publicMapsPath || r.URL.RawQuery != mapSyncAllowlistQuery {
+		if r.URL.Path != publicMapsPath || r.URL.RawQuery != mapSyncLibraryQuery {
 			t.Errorf("unexpected URL: %s", r.URL)
 			w.WriteHeader(http.StatusBadRequest)
 			return
