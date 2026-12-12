@@ -607,10 +607,12 @@ test("post-download checks are not a download action or proof of verification", 
   state.plan = { id: "check", present: 1, installed: [file] };
   const headline = findAll(parent, n => n.className === "safehouse-sync-headline")[0];
   for (const [status, label] of [["checking", "正在校验 1"], ["unavailable", "本机已有，部分文件暂无法校验"],
+    ["last_verified", "地图文件已齐全"], ["last_mismatch", "上次校验不一致 1"],
     ["", "地图文件已齐全"], ["verified", "地图校验通过"]]) {
     file.verification = status;
     await button("预览变更").emit("click");
     assert.equal(headline.textContent, label);
+    if (status === "last_verified") assert.match(parent.textContent, /上次校验通过/);
     assert.equal(button("同步地图").hidden, true);
     assert.equal(button("从服务器下载"), undefined);
   }

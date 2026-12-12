@@ -330,11 +330,13 @@ function createCommunityView(parent, services) {
     if (currentPlan) {
       const files = currentPlan.installed || [];
       const manual = files.filter(file => file.verification === "mismatch").length;
+      const previous = files.filter(file => file.verification === "last_mismatch").length;
       const checking = files.filter(file => file.verification === "checking").length;
       const summary = [
         missing && `待下载 ${missing}`, oldCount && `待清理 ${oldCount}`,
         transferSummary(active), checking && `正在校验 ${checking}`,
         manual && `校验不一致，需手动核对 ${manual}`,
+        previous && `上次校验不一致 ${previous}`,
       ].filter(Boolean).join(" · ");
       headline.textContent = summary || (
         currentPlan.unresolved?.length || currentPlan.protected_cleanup?.length ? "部分文件已跳过" :

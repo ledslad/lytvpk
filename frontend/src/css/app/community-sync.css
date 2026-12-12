@@ -178,9 +178,9 @@
 .safehouse-installed-state { color: #237852; font-weight: 550; }
 .safehouse-installed-state[data-state="verified"]::before { content: "✓"; margin-right: 5px; }
 html.dark-mode .safehouse-installed-state { color: #7bdcb3; }
-.community-sync-view .safehouse-installed-state:is([data-state="mismatch"], [data-state="failed"]) { color: var(--danger); }
+.community-sync-view .safehouse-installed-state:is([data-state="mismatch"], [data-state="last_mismatch"], [data-state="failed"]) { color: var(--danger); }
 .community-sync-view .safehouse-installed-state[data-state="missing"] { color: var(--safehouse-accent-text); }
-.community-sync-view .safehouse-installed-state:is([data-state="present"], [data-state="unavailable"], [data-state="checking"]) { color: var(--text-secondary); }
+.community-sync-view .safehouse-installed-state:is([data-state="present"], [data-state="last_verified"], [data-state="unavailable"], [data-state="checking"]) { color: var(--text-secondary); }
 .safehouse-installed-state[data-state="mismatch"]::before { content: "!"; margin-right: 5px; }
 .safehouse-installed-empty { padding: 16px 8px; color: var(--text-secondary); }
 .safehouse-transfers { max-height: clamp(230px, 42vh, 520px); overflow: auto; background: var(--safehouse-surface); border-radius: 8px; }

@@ -13,14 +13,15 @@ import (
 )
 
 type syncDownloadCheck struct {
-	digest     string // Only reused in this process for passive list refreshes.
-	Server     string `json:"server"`
-	ID         string `json:"id"`
-	ServerSize int64  `json:"server_size"`
-	Modified   int64  `json:"modified"`
-	Size       int64  `json:"size"`
-	State      string `json:"state"`
-	CheckedAt  int64  `json:"checked_at"`
+	digest         string // Only reused in this process for passive list refreshes.
+	Server         string `json:"server"`
+	ID             string `json:"id"`
+	ServerSize     int64  `json:"server_size"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+	Modified       int64  `json:"modified"`
+	Size           int64  `json:"size"`
+	State          string `json:"state"`
+	CheckedAt      int64  `json:"checked_at"`
 }
 
 func newSyncCheck(server string, m ServerSyncMap) syncDownloadCheck {
@@ -105,6 +106,7 @@ func (a *App) runSyncChecks() {
 
 func (c *syncDownloadCheck) verify(root, name string, index syncChecksumIndex) {
 	c.State = "unavailable"
+	c.digest, c.ExpectedSHA256 = "", ""
 	c.CheckedAt = time.Now().UnixNano()
 	if root == "" || !validServerMapFilename(name) || !filepath.IsLocal(name) {
 		return
@@ -125,6 +127,7 @@ func (c *syncDownloadCheck) verify(root, name string, index syncChecksumIndex) {
 	if expected == "" {
 		return
 	}
+	c.ExpectedSHA256 = expected
 	if c.Size != c.ServerSize {
 		c.State = "mismatch"
 		return
@@ -162,6 +165,13 @@ func (p *serverMapSyncPlan) showDownloadChecks(tasks []*DownloadTask) {
 			continue
 		}
 		latest[c.ID] = c.CheckedAt
-		row.Verification = c.State
+		// With content checks off we have no current server digest. The same
+		// ID and byte count do not establish that the server copy is unchanged.
+		switch c.State {
+		case "verified", "mismatch":
+			row.Verification = "last_" + c.State
+		default:
+			row.Verification = c.State
+		}
 	}
 }

@@ -10,6 +10,60 @@ import (
 	"time"
 )
 
+func TestMapSyncRenamedPartSurvivesOldDeletion(t *testing.T) {
+	const parent, part = "123456789", "123456790"
+	manifest := serverSyncManifest{Maps: []ServerSyncMap{
+		{ID: parent, WorkshopID: parent},
+		{ID: part, WorkshopID: parent, WorkshopIDs: []string{parent}, Size: 4, SHA256: "digest"},
+	}, Items: []serverSyncDeleted{{ID: part, WorkshopID: part, Status: "removed"}}}
+	local := []ServerSyncLocal{{Name: "renamed.vpk", WorkshopID: part, Size: 4, Title: "Resource"}}
+	for _, serverOnly := range []bool{false, true} {
+		p := buildSyncPlanWithDigests(defaultMapSyncServer, t.TempDir(), manifest, local, serverOnly, true, nil,
+			syncFileDigests{"renamed.vpk": {size: 4, sum: "digest"}})
+		if len(p.Installed) != 1 || p.Installed[0].Verification != "verified" || len(p.Cleanup) != 0 {
+			t.Fatalf("active part in cleanup: %+v", p)
+		}
+	}
+	manifest.Maps = manifest.Maps[:1]
+	if !syncFileRemoved(local[0], manifest) {
+		t.Fatal("a genuinely removed part should still match its own record")
+	}
+}
+
+func TestMapSyncBackgroundCheckKeepsApprovalUnlessActionsChange(t *testing.T) {
+	root := t.TempDir()
+	manifest := serverSyncManifest{Maps: []ServerSyncMap{
+		{ID: "part", Size: 4, SHA256: "expected", DownloadURL: communityMapWebsite + "/d/part.vpk"},
+		{ID: "123456790", WorkshopID: "123456790", Size: 4},
+	}}
+	local := []ServerSyncLocal{{Name: "part.vpk", Size: 4}}
+	build := func(sum string) serverMapSyncPlan {
+		return buildSyncPlanWithDigests(defaultMapSyncServer, root, manifest, local, false, true, nil,
+			syncFileDigests{"part.vpk": {size: 4, sum: sum}})
+	}
+	pending, ok, mismatch := build(""), build("expected"), build("other")
+	if pending.Installed[0].Verification != "checking" || ok.Installed[0].Verification != "verified" || pending.ID != ok.ID || len(ok.Missing) != 1 {
+		t.Fatal("display state invalidated approval or changed the preview")
+	}
+	if pending.ID == mismatch.ID || len(mismatch.Replacements) != 1 {
+		t.Fatal("a new replacement requires confirmation")
+	}
+}
+
+func TestMapSyncPostcheckInvalidatesOlderServerDigest(t *testing.T) {
+	cache := syncManifestCache{created: time.Now(), root: t.TempDir(), server: defaultMapSyncServer,
+		manifest: serverSyncManifest{Maps: []ServerSyncMap{{ID: "map", Size: 4, SHA256: "old"}}}}
+	tasks := []*DownloadTask{{syncDownload: true, rootDir: cache.root, Status: "completed", syncCheck: syncDownloadCheck{
+		Server: cache.server, ID: "map", ServerSize: 4, CheckedAt: cache.created.UnixNano() + 1, ExpectedSHA256: "new"}}}
+	if !cache.supersededBy(tasks) {
+		t.Fatal("same-size server update retained the old hash")
+	}
+	tasks[0].syncCheck.CheckedAt = cache.created.UnixNano() - 1
+	if cache.supersededBy(tasks) {
+		t.Fatal("an older task must not invalidate a fresh preview")
+	}
+}
+
 func TestServerMapContentVerificationReplacesSameSizeAndRejectsWrongDownload(t *testing.T) {
 	root := t.TempDir()
 	filename := "123456789.vpk"

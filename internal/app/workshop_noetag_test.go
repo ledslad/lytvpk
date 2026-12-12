@@ -364,7 +364,7 @@ func TestStrongETagSingleFullTempDoesNotRequestBeyondEOF(t *testing.T) {
 }
 
 func TestSavedChunkProbeUnconfirmedKeepsCompletedBlock(t *testing.T) {
-	for _, firstProbe := range []string{"range-ignored", "etag-missing", "server-error"} {
+	for _, firstProbe := range []string{"range-ignored", "etag-missing", "server-error", "rate-limit"} {
 		t.Run(firstProbe, func(t *testing.T) {
 			isolatePersistentDownloadTasks(t)
 			const blockSize = 5 * 1024 * 1024
@@ -392,6 +392,10 @@ func TestSavedChunkProbeUnconfirmedKeepsCompletedBlock(t *testing.T) {
 							return
 						case "server-error":
 							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						case "rate-limit":
+							w.Header().Set("Retry-After", "1")
+							w.WriteHeader(http.StatusTooManyRequests)
 							return
 						case "etag-missing":
 							w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
@@ -470,6 +474,13 @@ func TestSavedChunkProbeUnconfirmedKeepsCompletedBlock(t *testing.T) {
 			}
 			if err := restarted.ResumeDownloadTask(id); err != nil {
 				t.Fatal(err)
+			}
+			if firstProbe == "server-error" || firstProbe == "rate-limit" {
+				assertPauseTestCompletedFile(t, restarted, id, payload)
+				if probes.Load() != 2 || firstBlocks.Load() != 0 || secondBlocks.Load() != 1 {
+					t.Fatalf("automatic resume: probes=%d first=%d second=%d", probes.Load(), firstBlocks.Load(), secondBlocks.Load())
+				}
+				return
 			}
 			pausedAgain := waitPauseTestTask(t, id, func(task DownloadTask) bool {
 				return task.Status == "paused" && probes.Load() == 1 && task.Notice != ""

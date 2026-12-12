@@ -188,6 +188,7 @@ func finalizeServerMapDownload(task *DownloadTask, temporaryPath string, before 
 		if installed, statErr := os.Lstat(target); statErr == nil && sameSyncFileVersion(before, installed) {
 			taskManager.mu.Lock()
 			task.syncCheck.recordFile(installed, "verified")
+			task.syncCheck.ExpectedSHA256 = remote.SHA256
 			task.syncCheck.digest = remote.SHA256
 			taskManager.mu.Unlock()
 		}

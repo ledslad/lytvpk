@@ -142,7 +142,9 @@ func transientDownload(err error) bool {
 }
 
 func (a *App) retryTransfer(ctx context.Context, task *DownloadTask, ip *string, attempt int, err error) bool {
-	if attempt >= 2 || ctx.Err() != nil || errors.Is(err, errChunkResumeProbeNotConfirmed) || !transientDownload(err) {
+	// Saved-block probes wrap transport errors too. Retry only transient
+	// causes; a changed validator or range mismatch still pauses immediately.
+	if attempt >= 2 || ctx.Err() != nil || !transientDownload(err) {
 		return false
 	}
 	var status transferStatus

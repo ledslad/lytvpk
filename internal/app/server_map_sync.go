@@ -287,6 +287,11 @@ func syncDeletionIdentity(file ServerSyncLocal, id, workshop string) bool {
 
 func syncFileRemoved(file ServerSyncLocal, manifest serverSyncManifest) bool {
 	for _, remote := range manifest.Maps {
+		// A numeric part can have its own Workshop identity even when the
+		// server only lists the campaign's shared ID in workshop_ids.
+		if file.WorkshopID == remote.ID && protocol.IsValidWorkshopID(remote.ID) {
+			return false
+		}
 		if syncIdentity(file, remote.ID, remote.WorkshopID) || syncDeletionIdentity(file, remote.ID, remote.WorkshopID) {
 			return false
 		}
@@ -453,14 +458,22 @@ func buildSyncPlanWithDigests(server, root string, manifest serverSyncManifest, 
 		}
 	}
 	plan.RequiresConfirmation = hasManualSyncDownloads(plan.Missing)
-	// Include local file fingerprints so a changed directory invalidates approval.
+	// A completed background check alone is not a change of consent. Keep
+	// file fingerprints, actual mismatches and all proposed moves in the hash.
+	approval := plan.ServerMapSyncPreview
+	approval.Installed = slices.Clone(approval.Installed)
+	for i := range approval.Installed {
+		if approval.Installed[i].Verification == "checking" {
+			approval.Installed[i].Verification = "verified"
+		}
+	}
 	data, _ := json.Marshal(struct {
 		Plan           ServerMapSyncPreview
 		Snapshot       string
 		Local          []ServerSyncLocal
 		LocalChecksums map[string]string
 		Protected      []string
-	}{plan.ServerMapSyncPreview, plan.Snapshot, local, plan.localChecksums, protected})
+	}{approval, plan.Snapshot, local, plan.localChecksums, protected})
 	sum := sha256.Sum256(data)
 	plan.ID = hex.EncodeToString(sum[:])
 	return plan
@@ -478,6 +491,23 @@ type syncManifestCache struct {
 	digests      syncFileDigests
 	created      time.Time
 	manifest     serverSyncManifest
+}
+
+// A new post-download check can observe a server update before the passive
+// preview expires. Never compare that file with a superseded checksum list.
+func (cache *syncManifestCache) supersededBy(tasks []*DownloadTask) bool {
+	for _, task := range tasks {
+		c := task.syncCheck
+		if !task.syncDownload || task.Status != "completed" || c.ExpectedSHA256 == "" || c.Server != cache.server || c.CheckedAt < cache.created.UnixNano() || !strings.EqualFold(task.rootDir, cache.root) {
+			continue
+		}
+		for _, remote := range cache.manifest.Maps {
+			if remote.ID == c.ID && remote.SHA256 != c.ExpectedSHA256 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Only passive checks reuse the server snapshot. Approval always re-fetches it.
@@ -503,6 +533,9 @@ func (a *App) planFromManifest(serverDownloadOnly, verifyMapContents bool, cache
 	verifyMapContents = verifyMapContents && server == defaultMapSyncServer
 	var manifest serverSyncManifest
 	reuse := cache.verify == verifyMapContents && cache.server == server && cache.root == root && cache.serverOnly == serverDownloadOnly && time.Since(cache.created) < 5*time.Minute
+	if reuse && verifyMapContents && cache.supersededBy(a.GetDownloadTasks()) {
+		reuse = false
+	}
 	if reuse {
 		manifest = cache.manifest
 		cache.digests = maps.Clone(cache.digests)

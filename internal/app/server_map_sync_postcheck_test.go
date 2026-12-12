@@ -63,7 +63,7 @@ func TestMapSyncPostCheckAfterDownload(t *testing.T) {
 	p := buildSyncPlan(defaultMapSyncServer, root, manifest, local)
 	originalID := p.ID
 	p.showDownloadChecks(a.GetDownloadTasks())
-	if len(p.Installed) != 3 || p.Installed[0].Verification != "verified" || p.Installed[1].Verification != "mismatch" || p.Installed[2].Verification != "unavailable" {
+	if len(p.Installed) != 3 || p.Installed[0].Verification != "last_verified" || p.Installed[1].Verification != "last_mismatch" || p.Installed[2].Verification != "unavailable" {
 		t.Fatalf("wrong verification results: %+v", p.Installed)
 	}
 	if len(p.Missing)+len(p.Replacements)+len(p.Cleanup) != 0 || p.ID != originalID {
@@ -77,6 +77,9 @@ func TestMapSyncPostCheckAfterDownload(t *testing.T) {
 		t.Fatalf("task persistence: %v", err)
 	}
 	for _, r := range records {
+		if r.SyncCheck.ExpectedSHA256 != index[r.SyncCheck.ID+".vpk"].SHA256 {
+			t.Fatal("server digest missing from saved check", r.SyncCheck)
+		}
 		if r.SyncCheck.CheckedAt == 0 {
 			t.Fatal("missing saved verification")
 		}
@@ -94,7 +97,7 @@ func TestMapSyncPostCheckAfterDownload(t *testing.T) {
 	}
 	restored := buildSyncPlan(defaultMapSyncServer, root, manifest, local)
 	restored.showDownloadChecks(a.GetDownloadTasks())
-	if restored.Installed[0].Verification != "unavailable" || restored.Installed[1].Verification != "mismatch" {
+	if restored.Installed[0].Verification != "unavailable" || restored.Installed[1].Verification != "last_mismatch" {
 		t.Fatalf("incorrect states after interruption: %+v", restored.Installed)
 	}
 	local[0].Modified++

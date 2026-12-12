@@ -2,6 +2,7 @@ import { formatSyncBytes } from "./presets.js";
 
 const labels = {
   verified: "校验通过", checking: "正在校验…", unavailable: "暂无法校验",
+  last_verified: "上次校验通过", last_mismatch: "上次校验不一致",
   mismatch: "校验不一致", missing: "未下载", failed: "下载失败",
 };
 
@@ -19,7 +20,7 @@ function mapRows(plan) {
     };
   });
   rows.push(...(plan.installed || []));
-  const rank = { mismatch: 0, failed: 1, missing: 1, unavailable: 2, checking: 2 };
+  const rank = { mismatch: 0, last_mismatch: 0, failed: 1, missing: 1, unavailable: 2, checking: 2 };
   return rows.sort((a, b) => (rank[a.verification] ?? 3) - (rank[b.verification] ?? 3));
 }
 
