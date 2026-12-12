@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	configMigrationVersion       = 7
+	configMigrationVersion       = 12
 	localStorageMigrationVersion = 2
 )
 
@@ -63,7 +63,10 @@ func (a *App) ensureConfigPaths() {
 
 func (a *App) loadConfig() {
 	defer func() {
-		network.GlobalIPSelector.SetAPILine(network.APILine(a.GetAPILine()))
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		network.GlobalIPSelector.SetAPILine(a.apiLineLocked())
+		network.GlobalIPSelector.ApplySettings(a.workshopPreferredIP, a.workshopFixedIP, a.workshopIPOperator)
 	}()
 	a.ensureConfigPaths()
 	if _, err := os.Stat(a.configPath); os.IsNotExist(err) {
@@ -76,7 +79,7 @@ func (a *App) loadConfig() {
 		return
 	}
 
-	var config ConfigFile
+	config := ConfigFile{MaxConcurrentDownloads: defaultDownloadLimit}
 	if err := json.Unmarshal(data, &config); err != nil {
 		log.Printf("解析配置文件失败: %v", err)
 		return
@@ -103,8 +106,8 @@ func (a *App) loadConfig() {
 	}
 	if config.WorkshopFixedIP != nil {
 		a.workshopFixedIP = *config.WorkshopFixedIP
-		network.GlobalIPSelector.SetFixedIP(a.workshopFixedIP)
 	}
+	a.workshopIPOperator, _ = normalizeWorkshopIPOperator(config.WorkshopIPOperator)
 	if config.WorkshopMetaEnabled != nil {
 		a.workshopMetaEnabled = *config.WorkshopMetaEnabled
 	}
@@ -145,8 +148,13 @@ func (a *App) loadConfig() {
 	a.lastUpdateCheckTime = config.LastUpdateCheckTime
 	a.snapshotDirectory = strings.TrimSpace(config.SnapshotDirectory)
 	a.mapSyncServer = defaultString(config.MapSyncServer, defaultMapSyncServer)
+	limit := config.MaxConcurrentDownloads
+	a.downloadQueue.limit = &limit
 	a.mapSyncProtectedFiles = config.MapSyncProtectedFiles
 	a.mapSyncProtectionDetails = config.MapSyncProtectionDetails
+	// New MCP permissions use false when missing from older settings.
+	a.mcpSettings = config.MCPSettings.normalized()
+	a.mcpTokenDigest = normalizeMCPTokenDigest(config.MCPTokenDigest)
 	if config.WindowState != nil && config.WindowState.Width > 0 && config.WindowState.Height > 0 {
 		a.windowState = *config.WindowState
 	}
@@ -206,6 +214,7 @@ func (a *App) snapshotConfigLocked() ConfigFile {
 		ModRotationConfig:              a.modRotationConfig,
 		WorkshopPreferredIP:            &preferredIP,
 		WorkshopFixedIP:                &fixedIP,
+		WorkshopIPOperator:             a.workshopIPOperator,
 		WorkshopMetaEnabled:            &metaEnabled,
 		WorkshopUpdateCheckEnabled:     &updateCheckEnabled,
 		WorkshopBrowserTarget:          &browserTarget,
@@ -230,8 +239,11 @@ func (a *App) snapshotConfigLocked() ConfigFile {
 		WindowState:                    windowState,
 		SnapshotDirectory:              a.snapshotDirectory,
 		MapSyncServer:                  defaultString(a.mapSyncServer, defaultMapSyncServer),
+		MaxConcurrentDownloads:         a.downloadQueue.fileLimit(),
 		MapSyncProtectedFiles:          append([]string{}, a.mapSyncProtectedFiles...),
 		MapSyncProtectionDetails:       maps.Clone(a.mapSyncProtectionDetails),
+		MCPSettings:                    a.mcpSettings.normalized(),
+		MCPTokenDigest:                 a.mcpTokenDigest,
 		MigrationVersion:               a.migrationVersion,
 	}
 }
@@ -250,9 +262,13 @@ func (a *App) writeConfigFile(config ConfigFile) error {
 	config.MapSyncProtectionDetails = maps.Clone(a.mapSyncProtectionDetails)
 	config.APILine = string(a.apiLineLocked())
 	config.AppUpdateCheckDisabled = a.appUpdateCheckDisabled
+	config.MaxConcurrentDownloads = a.downloadQueue.fileLimit()
 	preferredIP, fixedIP := a.workshopPreferredIP, a.workshopFixedIP
 	config.WorkshopPreferredIP = &preferredIP
 	config.WorkshopFixedIP = &fixedIP
+	config.WorkshopIPOperator = a.workshopIPOperator
+	config.MCPSettings = a.mcpSettings.normalized()
+	config.MCPTokenDigest = a.mcpTokenDigest
 	if config.MigrationVersion < a.migrationVersion {
 		config.MigrationVersion = a.migrationVersion
 	}
@@ -295,7 +311,9 @@ func (a *App) GetConfigMigrationVersion() int {
 }
 
 func (a *App) GetAppConfig() ConfigFile {
-	return a.snapshotConfig()
+	config := a.snapshotConfig()
+	config.MCPTokenDigest = ""
+	return config
 }
 
 func (a *App) SetAppUpdateCheckEnabled(enabled bool) error {
@@ -322,7 +340,7 @@ func (a *App) SaveAppConfig(config ConfigFile) error {
 	}
 	a.mu.Lock()
 	if defaultString(a.mapSyncServer, defaultMapSyncServer) != source {
-		a.mapSyncPlan = nil
+		a.resetMapSync()
 	}
 	a.mapSyncServer = source
 	a.defaultDirectory = config.DefaultDirectory
@@ -461,6 +479,7 @@ func (a *App) MigrateLocalStorageConfig(payload LocalStorageMigrationPayload) er
 		}
 		if legacyConfig.WorkshopPreferredIP != nil {
 			a.workshopPreferredIP = *legacyConfig.WorkshopPreferredIP
+			network.GlobalIPSelector.ApplySettings(a.workshopPreferredIP, a.workshopFixedIP, a.workshopIPOperator)
 		}
 		if legacyConfig.ModRotationConfig != nil {
 			a.modRotationConfig = *legacyConfig.ModRotationConfig

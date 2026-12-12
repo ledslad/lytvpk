@@ -150,6 +150,10 @@ test("task totals include every status and only decrease when records are cleare
   const counts = [];
   const unsubscribe = subscribeToDownloadTasks((ids) => counts.push(ids.length));
   assert.deepEqual(counts, [7]);
+  const queued = document.getElementById("task-count-0");
+  assert.equal(queued.querySelector(".task-status").textContent, "排队中");
+  assert.equal(queued.querySelector(".pause-task-btn").hidden, false);
+  assert.equal(queued.querySelector(".cancel-task-btn").hidden, false);
   updateTaskInList({ id: "count-0", status: "completed" });
   assert.deepEqual(counts, [7]);
   updateTaskInList({ id: "count-4", status: "pending" });

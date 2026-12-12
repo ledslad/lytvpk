@@ -188,7 +188,7 @@ test("an old list error is ignored and current errors reveal no address or switc
   assert.equal(requests, 2);
 });
 
-test("changing line clears old IP-selection polling without changing IP selection", async (t) => {
+test("changing line does not start IP-selection polling", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   let checks = 0;
   workshopDeps.IsSelectingIP = async () => { checks++; return true; };
@@ -196,7 +196,7 @@ test("changing line clears old IP-selection polling without changing IP selectio
   setAPILineState("backup");
   t.mock.timers.tick(2000);
   await settle();
-  assert.equal(checks, 1);
+  assert.equal(checks, 0);
   assert.equal(browserState.loading, false);
 });
 

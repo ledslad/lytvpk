@@ -23,10 +23,10 @@ import (
 var errRangeMissingStrongETag = errors.New("range response lacks a strong ETag")
 var errChunkResumeProbeNotConfirmed = errors.New("saved chunk download could not be verified")
 
-func (a *App) probeChunkRange(ctx context.Context, downloadURL, bestIP, validator string, expectedTotal int64) (string, error) {
+func (a *App) probeChunkRange(ctx context.Context, downloadURL, bestIP, validator string, expectedTotal int64, restricted bool) (string, error) {
 	transport := buildDownloadTransport(bestIP, downloadURL)
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport}
+	client := newWorkshopDownloadClient(transport, 0, restricted)
 	req, err := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
 	if err != nil {
 		return "", err
@@ -38,7 +38,7 @@ func (a *App) probeChunkRange(ctx context.Context, downloadURL, bestIP, validato
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 	req.Header.Set("Referer", "https://steamcommunity.com/")
 	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := client.Do(req)
+	resp, err := downloadRequest(client, req)
 	if err != nil {
 		return "", err
 	}
@@ -50,7 +50,7 @@ func (a *App) probeChunkRange(ctx context.Context, downloadURL, bestIP, validato
 		return "", errRangeNotSupported
 	}
 	if resp.StatusCode != http.StatusPartialContent {
-		return "", fmt.Errorf("range probe HTTP status: %d", resp.StatusCode)
+		return "", fmt.Errorf("range probe %w", transferStatus(resp.StatusCode))
 	}
 	start, end, total, err := parseByteContentRange(resp.Header.Get("Content-Range"))
 	if err != nil || start != 0 || end != 0 || total != expectedTotal || (resp.ContentLength >= 0 && resp.ContentLength != 1) {
@@ -84,10 +84,10 @@ func (a *App) processChunkedDownload(ctx context.Context, task *DownloadTask, do
 	if state != nil {
 		validator = state.validator
 	}
-	probedValidator, err := a.probeChunkRange(ctx, downloadURL, bestIP, validator, totalSize)
+	probedValidator, err := a.probeChunkRange(ctx, downloadURL, bestIP, validator, totalSize, task.policy != "")
 	if err != nil {
 		if state != nil && ctx.Err() == nil {
-			return "", fmt.Errorf("%w: %v", errChunkResumeProbeNotConfirmed, err)
+			return "", fmt.Errorf("%w: %w", errChunkResumeProbeNotConfirmed, err)
 		}
 		return "", err
 	}
@@ -155,7 +155,7 @@ func (a *App) processChunkedDownload(ctx context.Context, task *DownloadTask, do
 	var wg sync.WaitGroup
 	for i := range workerCount {
 		wg.Add(1)
-		go func(id int) { defer wg.Done(); a.downloadWorker(id, bm, file, downloadURL, bestIP) }(i)
+		go func(id int) { defer wg.Done(); a.downloadWorker(id, bm, file, downloadURL, bestIP, task.policy != "") }(i)
 	}
 	wg.Wait()
 	close(stopReporter)
@@ -166,7 +166,7 @@ func (a *App) processChunkedDownload(ctx context.Context, task *DownloadTask, do
 	if err := file.Close(); err != nil {
 		return "", err
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || bm.HasFatalError() != nil {
 		completed := make([]bool, len(bm.blocks))
 		for i, block := range bm.blocks {
 			completed[i] = block.Status() == blockStatusCompleted
@@ -176,7 +176,9 @@ func (a *App) processChunkedDownload(ctx context.Context, task *DownloadTask, do
 		task.DownloadedSize = bm.completedBytes.Load()
 		task.Progress = int(100 * task.DownloadedSize / totalSize)
 		taskManager.mu.Unlock()
-		return "", ctx.Err()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 	}
 	if fatalErr := bm.HasFatalError(); fatalErr != nil {
 		if errors.Is(fatalErr, errRangeNotSupported) {
@@ -207,7 +209,7 @@ func (a *App) processChunkedDownload(ctx context.Context, task *DownloadTask, do
 }
 
 // getFileSize gets file size via HEAD request
-func (a *App) getFileSize(ctx context.Context, downloadUrl string, bestIP string) int64 {
+func (a *App) getFileSize(ctx context.Context, downloadUrl string, bestIP string, restricted bool) int64 {
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
@@ -232,10 +234,7 @@ func (a *App) getFileSize(ctx context.Context, downloadUrl string, bestIP string
 		}
 	}
 
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   15 * time.Second,
-	}
+	client := newWorkshopDownloadClient(transport, 15*time.Second, restricted)
 
 	req, err := http.NewRequestWithContext(ctx, "HEAD", downloadUrl, nil)
 	if err != nil {
@@ -245,7 +244,7 @@ func (a *App) getFileSize(ctx context.Context, downloadUrl string, bestIP string
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 	req.Header.Set("Referer", "https://steamcommunity.com/")
 
-	resp, err := client.Do(req)
+	resp, err := downloadRequest(client, req)
 	if err != nil {
 		return 0
 	}
@@ -260,11 +259,11 @@ func (a *App) getFileSize(ctx context.Context, downloadUrl string, bestIP string
 
 // downloadPreviewImage downloads preview image for the task
 func (a *App) downloadPreviewImage(task *DownloadTask, targetPath string) {
-	if task.PreviewUrl == "" {
+	if task.PreviewUrl == "" || (task.policy != "" && !isWorkshopMCPDownloadURL(task.PreviewUrl)) {
 		return
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := newWorkshopDownloadClient(nil, 10*time.Second, task.policy != "")
 	resp, err := client.Get(task.PreviewUrl)
 	if err != nil {
 		return
@@ -293,7 +292,7 @@ func (a *App) downloadPreviewImage(task *DownloadTask, targetPath string) {
 	vpkExt := filepath.Ext(targetPath)
 	imgPath := strings.TrimSuffix(targetPath, vpkExt) + imgExt
 
-	out, err := os.Create(imgPath)
+	out, err := openWorkshopDownloadSidecar(imgPath, task.policy != mcpWorkshopNoReplace)
 	if err != nil {
 		return
 	}

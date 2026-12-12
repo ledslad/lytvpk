@@ -1,5 +1,7 @@
 import { COMMUNITY_SERVER_PRESETS, formatSyncBytes, normalizeSyncSource } from "./presets.js";
 import { createSyncProtectionPanel } from "./sync-protection.js";
+import { createMapProgress, transferSummary } from "./sync-progress.js";
+import { createInstalledMaps } from "./installed-maps.js";
 
 const COMMUNITY_GUIDE_PAGE = "https://l4d2.fastbot.top/server-guide";
 const COMMUNITY_MAP_WEBSITE = "https://l4d2.fastbot.top/";
@@ -80,7 +82,7 @@ function createCommunityView(parent, services) {
     ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
     PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
-    getConfig, saveConfig, switchAppPage, BrowserOpenURL,
+    getConfig, saveConfig, BrowserOpenURL,
   } = services;
   const view = element("section", "community-sync-view");
   const heading = element("header", "safehouse-page-header");
@@ -101,7 +103,8 @@ function createCommunityView(parent, services) {
     const serverMark = element("div", "community-server-symbol");
     serverMark.appendChild(icon("server"));
     const serverCopy = element("div", "community-server-copy");
-    serverCopy.append(element("strong", "", preset.name), element("span", "community-server-mode", preset.mode));
+    serverCopy.append(element("strong", "", preset.name));
+    card.title = preset.address;
     identity.append(serverMark, serverCopy);
     const state = element("span", "community-server-state", "等待查询");
     const body = element("div", "community-server-body");
@@ -110,7 +113,7 @@ function createCommunityView(parent, services) {
     const footer = element("div", "community-server-footer");
     const address = element("div", "community-server-address");
     const info = element("div", "community-server-info", "");
-    address.append(element("code", "", preset.address), info);
+    address.append(element("span", "community-server-mode", preset.mode), info);
     const connect = button("加入服务器", async () => {
       connect.disabled = true;
       try { await ConnectToServer(preset.address); }
@@ -121,7 +124,7 @@ function createCommunityView(parent, services) {
     cardHeading.append(identity, state);
     footer.append(address, connect);
     card.append(cardHeading, body, footer);
-    statusViews.set(preset.id, { state, map, info });
+    statusViews.set(preset.id, { state, map, info, card });
     cards.appendChild(card);
   }
   view.append(heading, cards);
@@ -131,7 +134,8 @@ function createCommunityView(parent, services) {
   const syncMark = element("div", "safehouse-section-mark");
   syncMark.appendChild(icon("sync"));
   const syncCopy = element("div");
-  syncCopy.append(element("h3", "", "同步服务器地图"));
+  const sourceSummary = element("div", "safehouse-source-summary");
+  syncCopy.append(element("h3", "", "服务器地图"), sourceSummary);
   syncHeading.append(syncMark, syncCopy);
   const sourceField = element("div", "safehouse-source-field");
   const sourceRow = element("div", "map-sync-source-row");
@@ -146,7 +150,7 @@ function createCommunityView(parent, services) {
   source.addEventListener("input", () => {
     invalidatePlan();
     preview.disabled = sourceIsDirty();
-    message.textContent = preview.disabled ? "请先保存同步来源。" : "尚未预览";
+    message.textContent = preview.disabled ? "请先保存同步来源。" : "请重新检查地图。";
     message.dataset.state = "";
   });
   const settings = button("保存", () => saveSource());
@@ -159,18 +163,18 @@ function createCommunityView(parent, services) {
   const toolbar = element("div", "safehouse-sync-toolbar");
   const actions = element("div", "community-sync-actions");
   const secondaryActions = element("div", "community-sync-actions safehouse-secondary-actions");
-  const preview = withIcon(button("预览变更", () => previewSync(), true), "sync");
+  const preview = withIcon(button("检查地图", () => previewSync()), "refresh");
   preview.classList.add("safehouse-preview-button");
-  const apply = button("同步地图", () => applySync());
+  const apply = button("", () => primaryAction(), true);
   apply.classList.add("safehouse-apply");
   apply.disabled = true;
   const restore = withIcon(button("全部恢复", () => restoreSync()), "restore");
   const emptyTrash = withIcon(button("清空回收站", () => clearTrash()), "trash");
   emptyTrash.classList.add("safehouse-empty-trash");
-  const downloads = button("查看下载任务", () => switchAppPage("downloads"));
   actions.append(preview, apply);
   secondaryActions.append(restore, emptyTrash);
-  toolbar.append(actions);
+  const headline = element("div", "safehouse-sync-headline");
+  toolbar.append(headline, actions);
   const cleanupLabel = element("label", "community-sync-checkbox");
   const cleanup = element("input");
   cleanup.type = "checkbox";
@@ -182,49 +186,57 @@ function createCommunityView(parent, services) {
   serverDownload.type = "checkbox";
   serverDownload.checked = false;
   serverDownload.id = "safehouse-server-download";
-  serverDownloadLabel.append(serverDownload, element("span", "", "从服务器下载（跳过 Steam 工坊）"));
+  serverDownloadLabel.append(serverDownload, element("span", "", "下载来源仅用服务器（跳过 Steam 工坊）"));
   const verifyLabel = element("label", "community-sync-checkbox");
   const verifyMaps = element("input");
   verifyMaps.type = "checkbox";
-  verifyMaps.checked = false;
+  verifyMaps.checked = true;
   verifyMaps.id = "safehouse-verify-maps";
-  verifyLabel.append(verifyMaps, element("span", "", "校验内容，发现差异时从成都下载站替换"));
+  verifyLabel.append(verifyMaps, element("span", "", "检查时校验地图内容（SHA-256，仅成都服）"));
   function invalidateSourcePreview() {
     invalidatePlan();
-    message.textContent = "同步选项已更改，请重新预览。";
+    message.textContent = "同步选项已更改，请重新检查。";
     message.dataset.state = "";
   }
   serverDownload.addEventListener("change", invalidateSourcePreview);
-  verifyMaps.addEventListener("change", () => {
-    if (verifyMaps.checked) serverDownload.checked = true;
-    serverDownload.disabled = verifyMaps.checked;
-    invalidateSourcePreview();
-  });
+  verifyMaps.addEventListener("change", invalidateSourcePreview);
   cleanupOptions.append(cleanupLabel, serverDownloadLabel, verifyLabel);
-  const message = element("p", "community-sync-message", "先预览，再同步");
+  const message = element("p", "community-sync-message");
   message.setAttribute("role", "status");
   message.setAttribute("aria-live", "polite");
   const lists = element("div", "community-sync-lists");
-  const totals = element("dl", "safehouse-sync-totals");
+  const totals = element("div", "safehouse-sync-totals");
+  const progress = createMapProgress(element, button, controlTransfer);
+  const installed = createInstalledMaps(element, button, repairMap);
   const protection = createSyncProtectionPanel(services, (rules) => {
     services.onProtectionChanged?.(rules);
     invalidatePlan();
-    message.textContent = "本机保护白名单已更新，请重新预览。";
+    message.textContent = "本机保护白名单已更新，请重新检查地图。";
     message.dataset.state = "success";
   });
-  const downloadLink = element("a", "safehouse-map-link", "地图下载站");
+  const downloadLink = element("a", "safehouse-map-link", "打开地图下载站");
   downloadLink.href = COMMUNITY_MAP_WEBSITE;
   downloadLink.addEventListener("click", (event) => {
     event.preventDefault();
     BrowserOpenURL(COMMUNITY_MAP_WEBSITE);
   });
   const syncHeader = element("header", "safehouse-sync-header");
-  syncHeader.append(syncHeading, downloads);
   const settingsPanel = element("div", "safehouse-sync-settings");
-  settingsPanel.append(element("h4", "", "同步设置"), sourceField, directoryRow, cleanupOptions, downloadLink);
+  settingsPanel.hidden = true;
+  settingsPanel.id = "safehouse-options";
+  const options = button("同步选项", () => {
+    settingsPanel.hidden = !settingsPanel.hidden;
+    options.setAttribute("aria-expanded", String(!settingsPanel.hidden));
+  });
+  options.setAttribute("aria-controls", settingsPanel.id);
+  options.setAttribute("aria-expanded", "false");
+  const tools = element("div", "community-sync-actions");
+  tools.append(options);
+  syncHeader.append(syncHeading, tools);
+  settingsPanel.append(sourceField, directoryRow, cleanupOptions, downloadLink);
   const previewPanel = element("div", "safehouse-sync-preview");
   const changes = element("section", "safehouse-preview-pane");
-  changes.append(toolbar, totals, lists);
+  changes.append(toolbar, totals, progress.list, lists, installed.view);
   const recycle = element("section", "safehouse-preview-pane");
   const trashList = element("ul", "safehouse-trash-list");
   const trashSummary = element("p", "safehouse-trash-summary");
@@ -243,8 +255,8 @@ function createCommunityView(parent, services) {
   const tabs = element("nav", "safehouse-preview-tabs");
   tabs.setAttribute("aria-label", "地图同步预览");
   const tabEntries = [
-    [withIcon(button("变更预览", () => activateTab(0)), "sync"), changes],
-    [withIcon(button("本机保护白名单", () => activateTab(1)), "shield"), protection.panel],
+    [withIcon(button("同步概览", () => activateTab(0)), "sync"), changes],
+    [withIcon(button("保护名单", () => activateTab(1)), "shield"), protection.panel],
     [withIcon(button("回收站", () => activateTab(2)), "trash"), recycle],
   ];
   for (const [index, [tab, panel]] of tabEntries.entries()) {
@@ -270,6 +282,13 @@ function createCommunityView(parent, services) {
   let statusBusy = false;
   let requestSequence = 0;
   let lastStatusAt = 0;
+  let planSequence = 0;
+  let contextSequence = 0;
+  let refreshTimer;
+  let pendingCheck = false;
+  let transferBusy = false;
+  let primaryMode = "sync";
+  updateApplyButton();
   renderTrash();
 
   function sourceIsDirty() {
@@ -283,35 +302,99 @@ function createCommunityView(parent, services) {
     settings.disabled = value;
     source.disabled = value;
     cleanup.disabled = value || Boolean(currentPlan?.allowlist_enabled);
-    serverDownload.disabled = value || verifyMaps.checked;
-    verifyMaps.disabled = value;
+    serverDownload.disabled = value;
+    verifyMaps.disabled = value || !supportsVerification();
+    installed.setBusy(value);
     updateApplyButton();
+    if (!value && pendingCheck) scheduleCheck();
   }
 
   function updateApplyButton() {
-    const changes = currentPlan?.missing?.length || currentPlan?.replacements?.length ||
-      (cleanup.checked && !currentPlan?.allowlist_enabled && currentPlan?.cleanup?.length);
-    apply.disabled = busy || !changes;
+    const active = currentPlan?.in_progress || [];
+    const missing = currentPlan?.missing?.length || 0;
+    const replacements = currentPlan?.replacements?.length || 0;
+    const oldCount = cleanup.checked && !currentPlan?.allowlist_enabled ? currentPlan?.cleanup?.length || 0 : 0;
+    const failed = currentPlan?.failed_ids?.length || 0;
+    let label = "";
+    primaryMode = "sync";
+    if (replacements) label = oldCount ? "下载、替换并清理旧图" : "下载并替换";
+    else if (oldCount) label = missing ? "下载并清理旧图" : "清理旧图";
+    else if (missing) label = `${failed === missing ? "重试下载" : "下载"} ${missing} 个文件`;
+    else if (active.length === 1 && active[0].status === "paused") primaryMode = "resume";
+    if (primaryMode === "resume") label = "继续下载";
+    apply.textContent = label;
+    apply.hidden = !label;
+    apply.disabled = busy || !label || transferBusy;
+    preview.textContent = currentPlan ? "重新检查" : "检查地图";
+    withIcon(preview, "refresh");
+    if (currentPlan) {
+      const files = currentPlan.installed || [];
+      const manual = files.filter(file => file.verification === "mismatch").length;
+      const checking = files.filter(file => file.verification === "checking").length;
+      const summary = [
+        missing && `待下载 ${missing}`, oldCount && `待清理 ${oldCount}`,
+        transferSummary(active), checking && `正在校验 ${checking}`,
+        manual && `校验不一致，需手动核对 ${manual}`,
+      ].filter(Boolean).join(" · ");
+      headline.textContent = summary || (
+        currentPlan.unresolved?.length || currentPlan.protected_cleanup?.length ? "部分文件已跳过" :
+        files.some(file => file.verification === "unavailable") ? "本机已有，部分文件暂无法校验" :
+        currentPlan.cleanup?.length ? "已保留本机旧图" :
+        !currentPlan.present ? "服务器地图清单为空" :
+        files.length && files.every(file => file.verification === "verified") ? "地图校验通过" : "地图文件已齐全");
+    }
+  }
+
+  function primaryAction() {
+    if (primaryMode === "resume") return controlTransfer(currentPlan.in_progress[0].id, true);
+    return applySync();
+  }
+
+  async function controlTransfer(id, resume, confirmed = false) {
+    const task = currentPlan?.in_progress?.find(item => item.id === id);
+    if (transferBusy || !task || (resume ? task.status !== "paused" : !["pending", "selecting_ip", "downloading"].includes(task.status))) return;
+    transferBusy = true;
+    progress.setBusy(true);
+    updateApplyButton();
+    try {
+      if (resume) await services.ResumeDownloadTask(id);
+      else if (confirmed) await services.ConfirmPauseDownloadTask(id);
+      else await services.PauseDownloadTask(id);
+    } catch (error) {
+      if (!confirmed && String(error).includes("DOWNLOAD_PAUSE_CONFIRMATION_REQUIRED")) {
+        const warning = String(error).includes("DOWNLOAD_PAUSE_CONFIRMATION_REQUIRED_KNOWN")
+          ? "服务器未提供可靠的文件标识，暂停将清空已下载进度，继续时需重新下载。"
+          : "此文件暂时无法确认是否支持续传，暂停可能丢失已下载进度。";
+        showConfirmModal("确认暂停下载？", warning, () => controlTransfer(id, false, true));
+      } else fail(error);
+    } finally { transferBusy = false; progress.setBusy(false); updateApplyButton(); }
   }
   cleanup.addEventListener("change", updateApplyButton);
 
   async function activateTab(index) {
     activeTab = index;
+    updateApplyButton();
     for (const [i, [tab, panel]] of tabEntries.entries()) {
       panel.hidden = i !== index;
       tab.setAttribute("aria-pressed", String(i === index));
     }
     message.hidden = index === 1 && !busy;
+    if (index === 0 && isVisible(view)) await autoCheck();
     if (index === 1) await protection.refresh();
     if (index === 2) await loadTrash();
   }
 
   function invalidatePlan() {
+    planSequence++;
     if (currentPlan) {
-      message.textContent = "预览已失效，请重新预览。";
+      message.textContent = "预览已失效，请重新检查地图。";
       message.dataset.state = "";
     }
     currentPlan = null;
+    headline.textContent = "";
+    progress.render([]);
+    installed.render(null);
+    updateApplyButton();
     apply.disabled = true;
     cleanup.disabled = busy;
     totals.replaceChildren();
@@ -333,31 +416,57 @@ function createCommunityView(parent, services) {
       await saveConfig({ mapSyncServer: server });
       source.value = server;
       source.dataset.source = server;
-      message.textContent = "同步来源已保存，请重新预览。";
+      updateSource(server);
+      message.textContent = "同步来源已保存，请重新检查地图。";
       message.dataset.state = "success";
+      pendingCheck = true;
     } catch (error) {
       try { await saveConfig({ mapSyncServer: previous }); } catch { /* Keep the original error. */ }
       fail(error);
     } finally { setBusy(false); }
   }
 
-  async function updateContext() {
+  function supportsVerification() {
+    return source.dataset.source === "cd.fastbot.top";
+  }
+
+  function updateSource(server) {
+    verifyMaps.disabled = busy || !supportsVerification();
+    const preset = COMMUNITY_SERVER_PRESETS.find(item => item.address === server);
+    sourceSummary.textContent = preset ? `${preset.name} · ${server}` : server;
+    for (const [id, output] of statusViews) output.card.dataset.syncSource = String(preset?.id === id);
+  }
+
+  function updateDirectory(root) {
+    directory.title = root || "";
+    const parts = root?.split(/[\\/]/) || [];
+    directory.textContent = root ? `本机目录：${parts.length > 3 ? "… / " + parts.slice(-3).join(" / ") : root}` : "本机目录：尚未选择 addons 目录";
+  }
+
+  async function updateContext(check = false) {
+    const generation = ++contextSequence;
+    const original = planSequence;
     const configured = getConfig().mapSyncServer || "cd.fastbot.top";
     if (source.dataset.source !== configured) {
       source.dataset.source = configured;
       source.value = configured;
+      updateSource(configured);
       invalidatePlan();
     }
     try {
       const root = await GetRootDirectory();
+      if (generation !== contextSequence) return;
       if (directory.dataset.directory !== root) {
         directory.dataset.directory = root;
-        directory.textContent = root ? `本机目录：${root}` : "本机目录：尚未选择 addons 目录";
+        updateDirectory(root);
         invalidatePlan();
         currentTrash = null;
         if (activeTab === 2) await loadTrash(true);
       }
+      if (check || original !== planSequence) await autoCheck();
     } catch (error) {
+      if (generation !== contextSequence) return;
+      directory.dataset.directory = "";
       directory.textContent = `本机目录读取失败：${String(error?.message || error)}`;
       invalidatePlan();
     }
@@ -384,8 +493,13 @@ function createCommunityView(parent, services) {
         output.state.dataset.state = available ? "online" : "offline";
         output.map.title = server?.server_name || "";
         const chapter = server?.chapter && server?.chapter_count ? ` ${server.chapter}/${server.chapter_count}` : "";
-        output.map.textContent = available ? `${server.map_title || server.map || "未知地图"}${chapter}` : "暂无地图信息";
-        output.info.textContent = available ? `查询延迟 ${Number(server.ping_ms) || 0} ms` : "可尝试直接连接";
+        const title = server?.map_title || server?.map || "未知地图";
+        const parts = title.match(/^(.+?)\s+[（(]([^（）()]+)[)）]$/);
+        output.map.textContent = available ? `${parts?.[1] || title}${chapter}` : "暂无地图信息";
+        if (available && parts) output.map.append(element("small", "", parts[2]));
+        const ping = Number(server?.ping_ms);
+        output.info.textContent = available ? (ping > 0 ? `${ping} ms` : "延迟未知") : "可尝试直接连接";
+        output.info.dataset.ping = !available || !(ping > 0) ? "" : ping < 80 ? "fast" : ping < 160 ? "medium" : "slow";
       }
       lastStatusAt = Date.now();
     } catch (error) {
@@ -403,52 +517,64 @@ function createCommunityView(parent, services) {
     }
   }
 
-  async function previewSync() {
+  function scheduleCheck() {
+    clearTimeout(refreshTimer);
+    pendingCheck = busy;
+    if (!busy && isVisible(view) && activeTab === 0) refreshTimer = setTimeout(autoCheck, 300);
+  }
+
+  async function autoCheck() {
+    if (!view.isConnected || !isVisible(view) || activeTab !== 0 || sourceIsDirty() || !directory.dataset.directory) return;
+    if (busy) { pendingCheck = true; return; }
+    await previewSync(true);
+  }
+
+  async function previewSync(passive = false) {
     if (busy) return;
     if (sourceIsDirty()) {
-      message.textContent = "请先保存同步来源，再预览地图。";
+      message.textContent = "请先保存同步来源，再检查地图。";
       return;
     }
-    invalidatePlan();
+    clearTimeout(refreshTimer);
+    pendingCheck = false;
+    if (!passive) invalidatePlan();
+    const sequence = planSequence;
     setBusy(true);
-    message.textContent = verifyMaps.checked ? "正在查询成都校验清单并计算本机地图 SHA-256…" : "正在查询服务器清单、删除记录并比对本机地图…";
-    message.dataset.state = "";
+    const verify = verifyMaps.checked && supportsVerification();
+    if (!currentPlan) headline.textContent = verify ? "正在校验本机地图 SHA-256…" : "正在检查地图…";
+    if (!passive || message.dataset.state !== "result") message.textContent = "";
     try {
-      const plan = await PreviewServerMapSync(serverDownload.checked, verifyMaps.checked);
+      const plan = passive ? await services.CheckServerMapSync(serverDownload.checked, verify) : await PreviewServerMapSync(serverDownload.checked, verify);
+      if (sequence !== planSequence) return;
       if (!plan?.id) throw new Error("未获得有效的同步预览");
       currentPlan = plan;
-      source.value = plan.server;
-      directory.textContent = `本机目录：${plan.directory}`;
-      const missing = Array.isArray(plan.missing) ? plan.missing : [];
+      updateDirectory(plan.directory);
+      totals.replaceChildren();
+      lists.replaceChildren();
+      progress.render(plan.in_progress || []);
+      progress.setBusy(transferBusy);
+      installed.render(plan);
       const cleanupItems = Array.isArray(plan.cleanup) ? plan.cleanup : [];
       const unresolved = [...(plan.unresolved ?? []), ...(plan.protected_cleanup ?? [])];
       const replacements = Array.isArray(plan.replacements) ? plan.replacements : [];
-      const matched = plan.verify_map_contents ? "内容一致" : "已匹配";
       const counts = [
-        [matched, plan.present || 0],
-        ["待下载", missing.length],
         ["待替换", replacements.length],
-        ["可清理", cleanupItems.length],
         ["跳过或手动处理", unresolved.length],
       ];
       for (const [label, value] of counts) {
-        const count = element("div");
-        count.append(element("dt", "", label), element("dd", "", value));
-        totals.append(count);
+        if (value) totals.append(element("span", "", `${label} ${value}`));
       }
-      const downloadSize = missing.length ? ` · 预计下载 ${formatSyncBytes(plan.bytes)}` : "";
-      message.textContent = plan.allowlist_enabled
-        ? `服务器已启用同步白名单，仅补图并保留本机文件${downloadSize}。`
-        : `预览完成${downloadSize}。`;
-      message.dataset.state = "success";
-      showList(lists, "待下载", missing, (item) => `${item.title || item.id} · ${item.download_url ? "服务器下载" : "工坊下载"} · ${formatSyncBytes(item.size_bytes)}`, true);
-      showList(lists, plan.verify_map_contents ? "内容不一致（下载前隔离）" : "网站地图旧版（下载前隔离）", replacements, (item) => `${item.name} · ${formatSyncBytes(item.size)}`);
+      if (plan.bytes > 0) totals.append(element("span", "", `需下载 ${formatSyncBytes(plan.bytes)}`));
+      if (plan.allowlist_enabled) totals.append(element("span", "", "服务器已启用同步白名单，仅补图并保留本机文件。"));
+      if (message.dataset.state === "result" && !plan.in_progress?.length && !message.textContent.includes("已隔离") && !message.textContent.includes("问题：")) message.textContent = "";
       showList(lists, "待清理（可恢复）", cleanupItems, (item) => `${item.title || "名称未知"} · ${item.name} · ${formatSyncBytes(item.size)}`);
       showList(lists, "已跳过或需手动处理", unresolved, (item) => {
         const label = item.title && item.id ? `${item.title} · ${item.id}` : item.title || item.id;
         return item.source_problem ? `${label} · ${item.source_problem}` : label;
       });
-    } catch (error) { fail(error); }
+    } catch (error) {
+      if (sequence === planSequence) { invalidatePlan(); fail(error); }
+    }
     finally { setBusy(false); }
   }
 
@@ -458,45 +584,58 @@ function createCommunityView(parent, services) {
     const cleanupRequested = cleanup.checked && !currentPlan.allowlist_enabled;
     const missing = Array.isArray(currentPlan.missing) ? currentPlan.missing : [];
     const websiteDownloads = missing.filter((item) => item.download_url);
-    if (!currentPlan.requires_confirmation) {
+    const replacements = currentPlan.replacements || [];
+    const oldCount = cleanupRequested ? currentPlan.cleanup?.length || 0 : 0;
+    if (!currentPlan.requires_confirmation && !replacements.length && !oldCount) {
       await executeSync(id, cleanupRequested, false);
       return;
     }
-    const replacements = Array.isArray(currentPlan.replacements) ? currentPlan.replacements : [];
-    const oldCount = cleanupRequested && Array.isArray(currentPlan.cleanup) ? currentPlan.cleanup.length : 0;
     showConfirmModal(
-      "确认同步服务器地图？",
+      missing.length ? "确认下载地图文件？" : "确认清理旧图？",
       [
-        `将提交 ${missing.length} 个下载任务，其中 ${websiteDownloads.length} 个从网站下载。`,
-        oldCount || replacements.length ? `先隔离 ${oldCount} 个旧图和 ${replacements.length} 个待替换文件。` : "",
+        missing.length && `将下载 ${missing.length} 个文件${websiteDownloads.length ? `，其中 ${websiteDownloads.length} 个从网站下载` : ""}。`,
+        oldCount || replacements.length ? `先隔离${[oldCount && ` ${oldCount} 个旧图`, replacements.length && ` ${replacements.length} 个待替换文件`].filter(Boolean).join("和")}。` : "",
         replacements.length ? "取消旧图清理也仍会隔离待替换文件。" : "",
-        oldCount || replacements.length ? "下载失败不会自动还原，可从同步回收站恢复。" : "",
-        `手动下载地址 ${COMMUNITY_MAP_WEBSITE}`,
+        oldCount || replacements.length ? `${missing.length ? "下载失败不会自动还原，" : ""}可从同步回收站恢复。` : "",
+        websiteDownloads.length && `手动下载地址 ${COMMUNITY_MAP_WEBSITE}`,
       ].filter(Boolean).join(" "),
-      () => { void executeSync(id, cleanupRequested, true); },
+      () => executeSync(id, cleanupRequested, true),
     );
   }
 
-  async function executeSync(id, cleanupRequested, confirmed) {
+  function repairMap(file) {
+    if (busy || !currentPlan) return;
+    const id = currentPlan.id;
+    showConfirmModal("从服务器下载并替换此文件？",
+      `仅替换 ${file.title || file.id}（${file.filename}）。先将原文件移入回收站，再从服务器下载。下载失败不会自动还原，可从回收站恢复。手动下载地址 ${COMMUNITY_MAP_WEBSITE}`,
+      () => executeSync(id, false, true, file.id));
+  }
+
+  async function executeSync(id, cleanupRequested, confirmed, repairID = "") {
     if (busy) return false;
     if (currentPlan?.id !== id) {
-      fail("预览已改变，请重新预览并确认同步。");
+      fail("预览已改变，请重新检查地图并确认。");
       return;
     }
     setBusy(true);
     message.hidden = false;
     message.dataset.state = "pending";
-    message.textContent = "正在重新核对预览并提交下载任务…";
+    const downloading = Boolean(currentPlan.missing?.length);
+    message.textContent = downloading ? "正在核对文件并提交下载任务…" : "正在核对并清理旧图…";
     try {
-      const result = await StartServerMapSync(id, cleanupRequested, confirmed);
+      const result = repairID ? await services.RepairServerMap(id, repairID, confirmed) : await StartServerMapSync(id, cleanupRequested, confirmed);
       invalidatePlan();
       currentTrash = null;
-      const alreadyQueued = result.already_queued ? `，${result.already_queued} 项已在队列` : "";
-      const quarantined = result.quarantined ? `，已隔离 ${result.quarantined} 张地图` : "";
-      message.textContent = `已提交 ${result.queued || 0} 个下载任务${alreadyQueued}${quarantined}。请在「查看下载任务」确认结果。`;
-      message.dataset.state = "success";
+      const actions = [
+        result.quarantined && `已隔离 ${result.quarantined} 个文件，可从回收站恢复`,
+        result.queued && `已提交 ${result.queued} 个下载任务`,
+        result.already_queued && `${result.already_queued} 项已在队列`,
+      ];
+      message.textContent = (actions.filter(Boolean).join("；") || "未执行变更") + "。";
+      message.dataset.state = "result";
+      pendingCheck = true;
       if (Array.isArray(result.errors) && result.errors.length) {
-        message.appendChild(document.createTextNode(` 问题：${result.errors.join("；")}`));
+        message.textContent += ` 问题：${result.errors.join("；")}`;
       }
     } catch (error) {
       invalidatePlan();
@@ -626,17 +765,34 @@ function createCommunityView(parent, services) {
     );
   }
 
+  const subscriptions = [
+    services.EventsOn("task_progress", task => {
+      if (progress.update(task)) updateApplyButton();
+    }),
+    services.EventsOn("task_updated", task => {
+      const changed = progress.update(task);
+      if (changed) updateApplyButton();
+      if (changed === undefined || ["completed", "failed", "cancelled"].includes(task.status)) scheduleCheck();
+    }),
+    services.EventsOn("tasks_cleared", scheduleCheck),
+  ];
   const pageChanged = (event) => {
     if (event.detail?.page !== "safehouse") return;
-    updateContext();
+    const checked = updateContext(true);
     if (activeTab === 1) void protection.refresh();
     if (activeTab === 2) void loadTrash(true, true);
     if (Date.now() - lastStatusAt >= 30000) refreshStatuses();
+    return checked;
   };
+  const visibilityChanged = () => { if (isVisible(view)) void updateContext(true); };
+  document.addEventListener("visibilitychange", visibilityChanged);
   document.addEventListener("app:page-change", pageChanged);
   const interval = setInterval(() => {
     if (!view.isConnected) {
       clearInterval(interval);
+      clearTimeout(refreshTimer);
+      for (const unsubscribe of subscriptions) unsubscribe();
+      document.removeEventListener("visibilitychange", visibilityChanged);
       document.removeEventListener("app:page-change", pageChanged);
       return;
     }

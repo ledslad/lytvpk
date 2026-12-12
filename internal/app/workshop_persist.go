@@ -31,8 +31,10 @@ type persistedDownloadTask struct {
 	RootDir          string                     `json:"root_dir"`
 	Transfer         *persistedDownloadTransfer `json:"transfer,omitempty"`
 	SyncDownload     bool                       `json:"sync_download,omitempty"`
+	SyncCheck        syncDownloadCheck          `json:"sync_check,omitzero"`
 	PreserveExisting bool                       `json:"preserve_existing,omitempty"`
 	ServerMap        *ServerSyncMap             `json:"server_map,omitempty"`
+	Policy           workshopDownloadPolicy     `json:"workshop_download_policy,omitempty"`
 }
 
 type persistedDownloadTaskStore struct {
@@ -56,7 +58,9 @@ func (a *App) readDownloadTaskStore() ([]persistedDownloadTask, error) {
 	if path == "" {
 		return []persistedDownloadTask{}, nil
 	}
+	downloadTaskStoreWriteMu.Lock()
 	data, err := os.ReadFile(path)
+	downloadTaskStoreWriteMu.Unlock()
 	if errors.Is(err, os.ErrNotExist) {
 		return []persistedDownloadTask{}, nil
 	}

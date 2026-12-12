@@ -24,6 +24,7 @@ const DEFAULT_CONFIG = {
   workshopPreferredIP: true,
   workshopDNS: { mode: "dnspod", customAddress: "" },
   workshopFixedIP: "",
+  workshopIPOperator: "",
   workshopMetaEnabled: true,
   workshopUpdateCheckEnabled: false,
   workshopBrowserTarget: "mirror",
@@ -44,6 +45,7 @@ const DEFAULT_CONFIG = {
   lastUpdateCheckTime: "",
   snapshotDirectory: "",
   mapSyncServer: "cd.fastbot.top",
+  maxConcurrentDownloads: 5,
   migrationVersion: 0,
 };
 
@@ -102,9 +104,11 @@ export function saveConfig(config) {
     workshopDNS: configCache.workshopDNS,
     workshopPreferredIP: configCache.workshopPreferredIP,
     workshopFixedIP: configCache.workshopFixedIP,
+    workshopIPOperator: configCache.workshopIPOperator,
     // Server view changes use their own setter; old preference snapshots cannot undo them.
     serverDisplayMode: configCache.serverDisplayMode,
     appUpdateCheckDisabled: configCache.appUpdateCheckDisabled,
+    maxConcurrentDownloads: configCache.maxConcurrentDownloads,
   });
   const savePromise = SaveAppConfig(configCache);
   savePromise.catch((error) => {

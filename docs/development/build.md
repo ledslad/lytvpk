@@ -56,3 +56,4 @@ wails build
 - 2026-10-24 合入上游提交 [`b56d50631ba7563568e7be71942ade2b4c6f22b3`](https://github.com/LaoYutang/lytvpk/commit/b56d50631ba7563568e7be71942ade2b4c6f22b3)，并保留本版本的服务器地图同步和两服快捷连接功能。
 - 2026-11-29 合入上游 [`14e289c9`](https://github.com/LaoYutang/lytvpk/commit/14e289c90d78faee57b5db9660bb5cb1f6b65e06)。下载任务恢复后继续使用原下载目录及同步保护规则。
 - 2026-12-04 合入上游 [`95cc7883`](https://github.com/LaoYutang/lytvpk/commit/95cc78834fef12e14e1fb913df46dac6090111c8)，让工坊列表按需使用合适尺寸的封面缩略图。
+- 2026-12-12 以 `95cc7883` 为基线，合入上游 [`8d187f29`](https://github.com/LaoYutang/lytvpk/commit/8d187f293784fd65b7c434b6e0db0889d15e15db) 及此前共 15 个新提交。接入 Steam 玩家查询、排查工具、运营商选择和可选的本机 MCP 服务。保留工坊封面缓存、启动统一优选、断点恢复、下载队列、社区服务器与地图保护。配置迁移到 v12，保留显式的不限并发。MCP 下载共用队列，本地写操作排除同步隔离目录。Wails 绑定使用 Go 1.26.10 重新生成。

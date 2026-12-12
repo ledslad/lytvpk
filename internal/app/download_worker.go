@@ -245,16 +245,14 @@ func (a *App) downloadWorker(
 	file *os.File,
 	downloadUrl string,
 	bestIP string,
+	restricted bool,
 ) {
-	const maxRetries = 3
+	const maxRetries = 2
 
 	// One client per worker so connections can be reused across blocks via HTTP keep-alive
 	transport := buildDownloadTransport(bestIP, downloadUrl)
 	defer transport.CloseIdleConnections()
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   0,
-	}
+	client := newWorkshopDownloadClient(transport, 0, restricted)
 
 	for {
 		block, ok := bm.NextBlock()
@@ -286,8 +284,11 @@ func (a *App) downloadWorker(
 				return
 			}
 
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if bm.ctx.Err() != nil {
 				return
+			}
+			if !transientDownload(err) {
+				break
 			}
 		}
 
@@ -322,7 +323,7 @@ func (a *App) downloadBlock(
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Accept-Encoding", "identity")
 
-	resp, err := client.Do(req)
+	resp, err := downloadRequest(client, req)
 	if err != nil {
 		return err
 	}
@@ -335,7 +336,7 @@ func (a *App) downloadBlock(
 		return errRangeNotSupported
 	}
 	if resp.StatusCode != http.StatusPartialContent {
-		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
+		return transferStatus(resp.StatusCode)
 	}
 	start, end, total, rangeErr := parseByteContentRange(resp.Header.Get("Content-Range"))
 	if rangeErr != nil || start != block.StartByte || end != block.EndByte || total != bm.totalSize || (resp.ContentLength >= 0 && resp.ContentLength != end-start+1) {

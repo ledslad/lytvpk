@@ -366,6 +366,15 @@ func validateStatsStore(data statsStoreData) error {
 	return nil
 }
 
+func statsDatabaseURI(path string, query url.Values) string {
+	path = filepath.ToSlash(path)
+	// Keep the Windows drive in the path (file:///C:/...), not the URI host.
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
+}
+
 // Every database connection uses a URI-escaped pathname, a short busy timeout,
 // one SQL connection, and an operation context. Requests never call this code.
 func openStatsDatabase(path string, readOnly bool) (*sql.DB, error) {
@@ -374,8 +383,7 @@ func openStatsDatabase(path string, readOnly bool) (*sql.DB, error) {
 		query.Set("mode", "ro")
 		query.Add("_pragma", "query_only(1)")
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := sql.Open("sqlite", statsDatabaseURI(path, query))
 	if err != nil {
 		return nil, err
 	}

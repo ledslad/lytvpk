@@ -24,6 +24,12 @@ func (a *App) loadDownloadTasks() error {
 	for _, record := range records {
 		task := record.Task
 		task.syncDownload = record.SyncDownload || record.ServerMap != nil
+		if task.syncDownload {
+			task.syncCheck = record.SyncCheck
+			if task.Status == "completed" && task.syncCheck.State == "checking" {
+				task.syncCheck.State = "unavailable"
+			}
+		}
 		task.preserveExisting = record.PreserveExisting
 		task.serverMap = record.ServerMap
 		if !persistedDownloadIDPattern.MatchString(task.ID) {
@@ -37,6 +43,10 @@ func (a *App) loadDownloadTasks() error {
 		root, rootOK := validPersistedDownloadRoot(record.RootDir)
 		if root != "" {
 			task.rootDir = root
+		}
+		task.policy = record.Policy
+		if task.policy != "" && task.policy != mcpWorkshopAllowReplace {
+			task.policy = mcpWorkshopNoReplace
 		}
 		task.cancelFunc = nil
 		task.transfer = nil

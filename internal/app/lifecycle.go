@@ -26,6 +26,7 @@ type favoriteServerProtocolEvent struct {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.startWorkshopRouteMonitor()
 
 	// 记住窗口尺寸：恢复保存的尺寸，并监听后续变化
 	a.setupWindowStateTracking()
@@ -38,6 +39,7 @@ func (a *App) startup(ctx context.Context) {
 	} else {
 		a.singletonMgr = singletonMgr
 	}
+	a.startMCPFromConfig()
 
 	// 注册 URL 协议（确保路径变化后始终正确）
 	go func() {
@@ -53,9 +55,6 @@ func (a *App) startup(ctx context.Context) {
 	go func() {
 		// 稍微延迟一下，确保旧进程完全退出
 		time.Sleep(2 * time.Second)
-
-		// Read the current saved pair when the delayed startup work runs.
-		a.startWorkshopIPSelection()
 
 		exe, err := os.Executable()
 		if err != nil {

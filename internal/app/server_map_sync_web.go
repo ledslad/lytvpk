@@ -149,10 +149,11 @@ func (a *App) startServerMapDownload(remote ServerSyncMap, rootDirectory string)
 		PublishedFileId: serverMapTaskID(remote), Filename: remote.ID + ".vpk",
 		Title: remote.Title, FileSize: strconv.FormatInt(remote.Size, 10), FileUrl: remote.DownloadURL,
 	}
-	return a.createDownloadTask(details, false, true, &remote, rootDirectory, true)
+	// The public catalog is only available for CD; other servers cannot use its hashes.
+	return a.createCheckedTask(details, false, true, &remote, rootDirectory, true, newSyncCheck(defaultMapSyncServer, remote))
 }
 
-func finalizeServerMapDownload(task *DownloadTask, temporaryPath string) (string, error) {
+func finalizeServerMapDownload(task *DownloadTask, temporaryPath string, before os.FileInfo) (string, error) {
 	remote := task.serverMap
 	filename := remote.ID + ".vpk"
 	if !validServerMapFilename(filename) || task.Filename != filename || remote.Size <= 0 || task.TotalSize != remote.Size {
@@ -181,6 +182,15 @@ func finalizeServerMapDownload(task *DownloadTask, temporaryPath string) (string
 	}
 	if err := os.Link(temporaryPath, target); err != nil {
 		return "", fmt.Errorf("目标已存在或无法安全安装，保留现有文件：%w", err)
+	}
+	// On Windows SameFile may need both names to retrieve file IDs.
+	if remote.SHA256 != "" {
+		if installed, statErr := os.Lstat(target); statErr == nil && sameSyncFileVersion(before, installed) {
+			taskManager.mu.Lock()
+			task.syncCheck.recordFile(installed, "verified")
+			task.syncCheck.digest = remote.SHA256
+			taskManager.mu.Unlock()
+		}
 	}
 	_ = os.Remove(temporaryPath)
 	return target, nil

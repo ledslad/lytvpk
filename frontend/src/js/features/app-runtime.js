@@ -19,6 +19,7 @@ import { openVPKUnpackTool } from "./diagnostics/vpk-unpack.js";
 import { openMDMPReportTool } from "./diagnostics/mdmp-report.js";
 import { openVPKPackTool } from "./diagnostics/vpk-pack.js";
 import { openSnapshotTool } from "./diagnostics/snapshot-tool.js";
+import { openSteamPlayerLookup } from "./diagnostics/steam-player-lookup.js";
 import {
   importSprayFiles,
   importSprayPaths,
@@ -76,9 +77,7 @@ import {
 } from "./settings/problem-mod-scan.js";
 import {
   configureWorkshopBrowser,
-  browserState,
   openBrowser,
-  loadWorkshopList,
   renderWorkshopSidebar,
   handleProtocolParse,
   handleProtocolDownload,
@@ -190,6 +189,7 @@ import {
   TestMirrorsLatency,
   GetWorkshopIPSettings,
   SetWorkshopIPSettings,
+  ReselectWorkshopIP,
   GetWorkshopDNSConfig,
   SetWorkshopDNSConfig,
   GetAPILine,
@@ -203,9 +203,9 @@ import {
   GetWorkshopTranslateCustomBaseURL,
   GetWorkshopTranslateCustomModelId,
   HasWorkshopTranslateCustomAPIKey,
-  IsSelectingIP,
-  GetCurrentBestIP,
-  GetCurrentBestIPOption,
+  RefreshWorkshopIP,
+  GetWorkshopIPStatus,
+  SetMaxConcurrentDownloads,
   CheckConflicts,
   SetWorkshopMetaEnabled,
   SetWorkshopUpdateCheckEnabled,
@@ -243,6 +243,7 @@ import {
   GetWorkshopWatchLaterStorage,
   SaveWorkshopWatchLaterStorage,
   GetProblemModScanSession,
+  LookupSteamPlayer,
   SelectDirectory,
   GetSnapshotDirectory,
   SetSnapshotDirectory,
@@ -285,6 +286,15 @@ const ChangePanelDifficulty = (serverID, difficulty) => {
   return method(serverID, difficulty);
 };
 
+function showSteamPlayerLookup(initialSteamID) {
+  openSteamPlayerLookup({
+    lookupPlayer: LookupSteamPlayer,
+    copyText: ClipboardSetText,
+    openExternal: BrowserOpenURL,
+    initialSteamID,
+  });
+}
+
 configureServers({
   getConfig,
   saveConfig,
@@ -303,6 +313,7 @@ configureServers({
   BrowserOpenURL,
   ClipboardGetText,
   ClipboardSetText,
+  openSteamPlayerLookup: showSteamPlayerLookup,
   FetchPanelServerStatus,
   RestartPanelServer,
   FetchPanelMapList,
@@ -374,6 +385,7 @@ configureSettings({
   renderSettingsPage,
   GetWorkshopIPSettings,
   SetWorkshopIPSettings,
+  ReselectWorkshopIP,
   GetWorkshopDNSConfig,
   SetWorkshopDNSConfig,
   GetAPILine,
@@ -387,9 +399,9 @@ configureSettings({
   GetWorkshopTranslateCustomBaseURL,
   GetWorkshopTranslateCustomModelId,
   HasWorkshopTranslateCustomAPIKey,
-  IsSelectingIP,
-  GetCurrentBestIP,
-  GetCurrentBestIPOption,
+  RefreshWorkshopIP,
+  GetWorkshopIPStatus,
+  SetMaxConcurrentDownloads,
   SetWorkshopMetaEnabled,
   SetWorkshopUpdateCheckEnabled,
   SetWorkshopBrowserTarget,
@@ -414,7 +426,6 @@ configureWorkshopBrowser({
   TranslateWorkshopDescription,
   GetWorkshopTranslateProvider,
   GetWorkshopBrowserTarget,
-  IsSelectingIP,
   closeModal,
   openWorkshopModal,
   openWorkshopParse,
@@ -633,29 +644,6 @@ async function initializeApp() {
   initBoxSelection();
   await initProblemModScanAutoRestore();
 
-  if (!window._ipEventsRegistered) {
-    EventsOn("ip_selection_start", () => {
-      console.log("IP优选开始");
-    });
-
-    EventsOn("ip_selection_end", () => {
-      console.log("IP优选结束");
-      const mainScreen = document.getElementById("main-screen");
-      const loadingScreen = document.getElementById("loading-screen");
-      if (mainScreen && loadingScreen) {
-        loadingScreen.classList.add("hidden");
-        mainScreen.classList.remove("hidden");
-      }
-
-      const browserModal = document.getElementById("browser-modal");
-      if (browserModal && !browserModal.classList.contains("hidden")) {
-        browserState.page = 1;
-        browserState.data = [];
-        loadWorkshopList();
-      }
-    });
-    window._ipEventsRegistered = true;
-  }
 }
 
 function setupSettingsAndAboutListeners() {
@@ -687,6 +675,7 @@ function setupSettingsAndAboutListeners() {
         openVPKPackTool,
         openSprayTool,
         openSnapshotTool,
+        openSteamPlayerLookup: showSteamPlayerLookup,
         refreshFilesKeepFilter,
       });
     } else if (page === "about") {

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net"
@@ -36,7 +36,7 @@ const (
 	workshopThumbnailFramePixels     = 4 << 20
 	workshopThumbnailFetchTimeout    = 10 * time.Second
 	workshopThumbnailFrameTimeout    = 2 * time.Second
-	workshopThumbnailFrameCacheCount = 16
+	workshopThumbnailFrameCacheCount = 96
 	workshopThumbnailFrameOutput     = 512 << 10
 	workshopThumbnailCacheAge        = time.Hour
 )
@@ -44,23 +44,27 @@ const (
 var workshopThumbnailUGCPath = regexp.MustCompile(`^/ugc/[0-9]{1,20}/[0-9a-fA-F]{40}/?$`)
 
 type workshopThumbnailFrame struct {
+	mime    string
 	data    []byte
 	expires time.Time
 }
 
 type workshopThumbnailCacheKey struct {
 	url string
-	ip  string
 }
 
 type workshopThumbnailProxy struct {
-	token    string
-	selector *IPSelector
-	client   *http.Client
+	diskDir       string
+	failedImageIP string
+	imageRetryAt  time.Time
+	token         string
+	selector      *IPSelector
+	client        *http.Client
 
 	requests chan struct{}
 	frames   chan struct{}
 	cache    *lru.Cache[workshopThumbnailCacheKey, workshopThumbnailFrame]
+	mcpCache *lru.Cache[workshopThumbnailCacheKey, workshopMCPImage]
 
 	mu                 sync.Mutex
 	preferredIP        string
@@ -69,10 +73,12 @@ type workshopThumbnailProxy struct {
 
 func newWorkshopThumbnailProxy(selector *IPSelector) *workshopThumbnailProxy {
 	cache, _ := lru.New[workshopThumbnailCacheKey, workshopThumbnailFrame](workshopThumbnailFrameCacheCount)
+	mcpCache, _ := lru.New[workshopThumbnailCacheKey, workshopMCPImage](workshopThumbnailFrameCacheCount)
 	return &workshopThumbnailProxy{
 		requests: make(chan struct{}, workshopThumbnailRequests),
 		frames:   make(chan struct{}, workshopThumbnailFrameWorkers),
 		cache:    cache,
+		mcpCache: mcpCache,
 		token:    rand.Text(),
 		selector: selector,
 		client:   &http.Client{Timeout: workshopThumbnailFetchTimeout},
@@ -138,11 +144,11 @@ func (s *workshopThumbnailProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target.RawQuery = workshopThumbnailCDNQuery
-	var ip string
-	if len(preferred) == 1 && s.selector != nil {
-		ip = s.selector.GetCachedBestIP()
+	key := workshopThumbnailCacheKey{url: target.String()}
+	if frame, ok := s.cache.Get(key); ok && time.Now().Before(frame.expires) {
+		writeWorkshopThumbnail(w, frame.mime, frame.data)
+		return
 	}
-	key := workshopThumbnailCacheKey{url: target.String(), ip: ip}
 	// Include time spent waiting for a request slot in the total budget.
 	ctx, cancel := context.WithTimeout(r.Context(), workshopThumbnailFetchTimeout+workshopThumbnailFrameTimeout)
 	defer cancel()
@@ -156,20 +162,35 @@ func (s *workshopThumbnailProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if frame, ok := s.cache.Get(key); ok && time.Now().Before(frame.expires) {
-		writeWorkshopThumbnail(w, "image/png", frame.data)
+		writeWorkshopThumbnail(w, frame.mime, frame.data)
 		return
 	}
-
+	if frame, ok := s.loadThumbnail(key); ok {
+		s.cache.Add(key, frame)
+		writeWorkshopThumbnail(w, frame.mime, frame.data)
+		return
+	}
+	var ip string
+	if len(preferred) == 1 && s.client.Transport == nil {
+		ip = s.imageIP()
+	}
 	resp, err := s.fetch(ctx, target, ip)
+	if ip != "" && ctx.Err() == nil && (err != nil || resp.StatusCode == 403 || resp.StatusCode >= 500) && s.selector.GetFixedIP() == "" {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		s.imageFailed(ip)
+		resp, err = s.fetch(ctx, target, "")
+	}
 	if err == nil {
 		var mime string
 		var data []byte
-		var static bool
-		mime, data, static, err = s.readThumbnail(ctx, cancel, resp)
+		mime, data, _, err = s.readThumbnail(ctx, cancel, resp)
 		resp.Body.Close()
 		if err == nil && ctx.Err() == nil {
-			if static {
-				s.cache.Add(key, workshopThumbnailFrame{data: data, expires: time.Now().Add(workshopThumbnailCacheAge)})
+			if len(data) <= workshopThumbnailFrameOutput {
+				s.cache.Add(key, workshopThumbnailFrame{mime: mime, data: data, expires: time.Now().Add(workshopThumbnailCacheAge)})
+				s.saveThumbnail(key, data)
 			}
 			writeWorkshopThumbnail(w, mime, data)
 			return
@@ -189,6 +210,14 @@ func writeWorkshopThumbnail(w http.ResponseWriter, mime string, data []byte) {
 }
 
 func (s *workshopThumbnailProxy) fetch(ctx context.Context, target *url.URL, ip string) (*http.Response, error) {
+	client := *s.client
+	if ip != "" && client.Transport == nil {
+		client.Transport = s.transportForPreferredIP(ip)
+	}
+	return requestWorkshopThumbnail(ctx, target, client)
+}
+
+func requestWorkshopThumbnail(ctx context.Context, target *url.URL, client http.Client) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return nil, err
@@ -198,11 +227,7 @@ func (s *workshopThumbnailProxy) fetch(ctx context.Context, target *url.URL, ip 
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 	req.Header.Set("Referer", "https://steamcommunity.com/")
-	client := *s.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if ip != "" && client.Transport == nil {
-		client.Transport = s.transportForPreferredIP(ip)
-	}
 	return client.Do(req)
 }
 
@@ -215,13 +240,15 @@ func (s *workshopThumbnailProxy) transportForPreferredIP(ip string) *http.Transp
 		}
 		s.preferredTransport.CloseIdleConnections()
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	// Leave part of the thumbnail deadline for the default route on a slow edge.
+	dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}
 	s.preferredIP = ip
 	s.preferredTransport = &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		ForceAttemptHTTP2:   true,
-		IdleConnTimeout:     90 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second,
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   2 * time.Second,
+		ResponseHeaderTimeout: 3 * time.Second,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err == nil && isWorkshopThumbnailHost(host) {
@@ -234,34 +261,12 @@ func (s *workshopThumbnailProxy) transportForPreferredIP(ip string) *http.Transp
 }
 
 func (s *workshopThumbnailProxy) readThumbnail(ctx context.Context, cancelFetch context.CancelFunc, resp *http.Response) (string, []byte, bool, error) {
-	if resp.StatusCode != http.StatusOK {
-		return "", nil, false, fmt.Errorf("Steam thumbnail returned status %d", resp.StatusCode)
-	}
-	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return "", nil, false, fmt.Errorf("unexpected Steam thumbnail encoding")
-	}
-
-	// Inspect actual bytes even for an oversized Content-Length. A valid image
-	// may have a small first frame, and the header bytes can be replayed.
-	var input io.Reader = resp.Body
-	if resp.ContentLength >= 0 {
-		input = io.LimitReader(input, resp.ContentLength)
-	}
-	var header bytes.Buffer
-	probe := io.TeeReader(io.LimitReader(input, workshopThumbnailHeaderBytes), &header)
-	config, format, err := image.DecodeConfig(probe)
+	config, format, body, err := readWorkshopThumbnailHeader(resp)
 	if err != nil {
-		return "", nil, false, fmt.Errorf("read Steam thumbnail header: %w", err)
+		return "", nil, false, err
 	}
-	if format != "gif" && format != "jpeg" && format != "png" {
-		return "", nil, false, fmt.Errorf("unsupported Steam thumbnail format: %s", format)
-	}
-	if config.Width <= 0 || config.Height <= 0 {
-		return "", nil, false, fmt.Errorf("invalid Steam thumbnail dimensions: %dx%d", config.Width, config.Height)
-	}
-	body := io.MultiReader(bytes.NewReader(header.Bytes()), input)
 	if resp.ContentLength > workshopThumbnailMaxBytes || max(config.Width, config.Height) > workshopThumbnailEdge {
-		return s.firstFrame(ctx, cancelFetch, body, config)
+		return s.firstFrame(ctx, cancelFetch, body, config, workshopThumbnailEdge)
 	}
 
 	// Read before committing a 200 to WebView. Unknown lengths only need one
@@ -276,12 +281,41 @@ func (s *workshopThumbnailProxy) readThumbnail(ctx context.Context, cancelFetch 
 		return "", nil, false, err
 	}
 	if len(data) > workshopThumbnailMaxBytes {
-		return s.firstFrame(ctx, cancelFetch, bytes.NewReader(data), config)
+		return s.firstFrame(ctx, cancelFetch, bytes.NewReader(data), config, workshopThumbnailEdge)
 	}
 	return "image/" + format, data, false, nil
 }
 
-func (s *workshopThumbnailProxy) firstFrame(ctx context.Context, cancelFetch context.CancelFunc, body io.Reader, config image.Config) (string, []byte, bool, error) {
+func readWorkshopThumbnailHeader(resp *http.Response) (image.Config, string, io.Reader, error) {
+	if resp.StatusCode != http.StatusOK {
+		return image.Config{}, "", nil, fmt.Errorf("Steam thumbnail returned status %d", resp.StatusCode)
+	}
+	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return image.Config{}, "", nil, fmt.Errorf("unexpected Steam thumbnail encoding")
+	}
+
+	// Inspect actual bytes even for an oversized Content-Length. A valid image
+	// may have a small first frame, and the header bytes can be replayed.
+	var input io.Reader = resp.Body
+	if resp.ContentLength >= 0 {
+		input = io.LimitReader(input, resp.ContentLength)
+	}
+	var header bytes.Buffer
+	probe := io.TeeReader(io.LimitReader(input, workshopThumbnailHeaderBytes), &header)
+	config, format, err := image.DecodeConfig(probe)
+	if err != nil {
+		return image.Config{}, "", nil, fmt.Errorf("read Steam thumbnail header: %w", err)
+	}
+	if format != "gif" && format != "jpeg" && format != "png" {
+		return image.Config{}, "", nil, fmt.Errorf("unsupported Steam thumbnail format: %s", format)
+	}
+	if config.Width <= 0 || config.Height <= 0 {
+		return image.Config{}, "", nil, fmt.Errorf("invalid Steam thumbnail dimensions: %dx%d", config.Width, config.Height)
+	}
+	return config, format, io.MultiReader(bytes.NewReader(header.Bytes()), input), nil
+}
+
+func (s *workshopThumbnailProxy) firstFrame(ctx context.Context, cancelFetch context.CancelFunc, body io.Reader, config image.Config, targetEdge int) (string, []byte, bool, error) {
 	if max(config.Width, config.Height) > workshopThumbnailFrameEdge ||
 		config.Width*config.Height > workshopThumbnailFramePixels {
 		return "", nil, false, fmt.Errorf("Steam thumbnail exceeds first-frame pixel limit")
@@ -309,9 +343,9 @@ func (s *workshopThumbnailProxy) firstFrame(ctx context.Context, cancelFetch con
 
 	// A GIF's first frame may occupy only a sub-rectangle of its logical
 	// canvas. Keep transparent margins and fit the canvas without stretching.
-	edge := max(workshopThumbnailEdge, max(config.Width, config.Height))
-	width := max(1, config.Width*workshopThumbnailEdge/edge)
-	height := max(1, config.Height*workshopThumbnailEdge/edge)
+	edge := max(targetEdge, max(config.Width, config.Height))
+	width := max(1, config.Width*targetEdge/edge)
+	height := max(1, config.Height*targetEdge/edge)
 	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
 	bounds := src.Bounds()
 	for y := range height {
@@ -330,13 +364,21 @@ func (s *workshopThumbnailProxy) firstFrame(ctx context.Context, cancelFetch con
 	if err := encoder.Encode(&encoded, dst); err != nil {
 		return "", nil, false, err
 	}
+	mime := "image/png"
+	if encoded.Len() > workshopThumbnailFrameOutput && targetEdge > workshopThumbnailEdge {
+		encoded.Reset()
+		if err := jpeg.Encode(&encoded, dst, &jpeg.Options{Quality: 82}); err != nil {
+			return "", nil, false, err
+		}
+		mime = "image/jpeg"
+	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, false, err
 	}
 	if encoded.Len() > workshopThumbnailFrameOutput {
 		return "", nil, false, fmt.Errorf("Steam thumbnail exceeds first-frame output limit")
 	}
-	return "image/png", encoded.Bytes(), true, nil
+	return mime, encoded.Bytes(), true, nil
 }
 
 type workshopThumbnailContextReader struct {

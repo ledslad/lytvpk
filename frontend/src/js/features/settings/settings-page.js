@@ -2,7 +2,9 @@ import { mountMapSyncSettings } from "./map-sync-settings.js";
 import { appendWorkshopDNSSettings } from "./workshop-dns.js";
 import { appendAPILineSettings } from "./api-line.js";
 import { appendPreferredIPSettings } from "./preferred-ip.js";
+import { appendDownloadSettings } from "./download-settings.js";
 import { appendServerViewSettings } from "./server-view.js";
+import { appendAIToolsPanel } from "./ai-tools.js";
 export { loadIPOptionsForDropdown } from "./preferred-ip.js";
 import { getAPILineSnapshot, isCurrentAPILine } from "../../core/api-line.js";
 import { showWorkshopRequestError } from "../workshop/request-error.js";
@@ -10,10 +12,12 @@ import { showWorkshopUpdateResult } from "../update/workshop-check.js";
 import { manualCheckUpdate, setAppUpdateCheckEnabled } from "../update/updates.js";
 
 const SETTINGS_NAV_ICONS = {
+  downloads: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4m4-5 5 5 5-5M12 15V3"/></svg>`,
   network: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20"/><path d="M12 2a15.3 15.3 0 0 0 0 20"/></svg>`,
   interface: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8"/><path d="M12 18v2"/></svg>`,
   workshop: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 1 7 7c0 2.38-1.19 4.47-3 5.74V17a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2v-2.26C6.19 13.47 5 11.38 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg>`,
   updates: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>`,
+  "ai-tools": `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M8 13h.01M16 13h.01M9 16h6"/></svg>`,
   storage: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>`,
 };
 
@@ -45,10 +49,14 @@ export async function renderSettingsPage({
   GetWorkshopTranslateCustomBaseURL,
   GetWorkshopTranslateCustomModelId,
   HasWorkshopTranslateCustomAPIKey,
+  GetWorkshopIPStatus,
   IsSelectingIP,
-  GetCurrentBestIP,
   GetCurrentBestIPOption,
+  GetCurrentBestIP,
+  RefreshWorkshopIP,
+  SetMaxConcurrentDownloads,
   SetWorkshopIPSettings,
+  ReselectWorkshopIP,
   SetWorkshopMetaEnabled,
   SetWorkshopUpdateCheckEnabled,
   SetWorkshopBrowserTarget,
@@ -244,6 +252,7 @@ export async function renderSettingsPage({
   // Each async continuation belongs to this layout, never a newer render's DOM.
   const layout = container.firstElementChild;
   const isCurrentPage = () => isCurrentRender() && layout.isConnected;
+  appendDownloadSettings(layout, { getConfig, SetMaxConcurrentDownloads, showError });
   appendServerViewSettings(layout, {
     isCurrentRender: isCurrentPage,
     showNotification,
@@ -254,11 +263,14 @@ export async function renderSettingsPage({
     deferCandidateLoad: true,
     GetWorkshopIPSettings,
     SetWorkshopIPSettings,
+    ReselectWorkshopIP,
     GetWorkshopIPOptions,
     GetAPILineStatus,
+    GetWorkshopIPStatus,
     IsSelectingIP,
-    GetCurrentBestIP,
     GetCurrentBestIPOption,
+    GetCurrentBestIP,
+    RefreshWorkshopIP,
     EventsOn,
     showNotification,
   });
@@ -294,6 +306,8 @@ export async function renderSettingsPage({
   if (!isCurrentPage()) return;
 
   mountMapSyncSettings({ getConfig, saveConfig });
+  appendAIToolsPanel(layout, { isCurrentRender: isCurrentPage, showNotification });
+
   bindSettingsPage({
     isCurrentPage,
     layout,
@@ -348,6 +362,7 @@ function bindSettingsPage(deps) {
       document.querySelectorAll("#settings-page-content .settings-panel").forEach((panel) => panel.classList.remove("active"));
       item.classList.add("active");
       document.getElementById(`settings-panel-${target}`)?.classList.add("active");
+      if (target === "network") void deps.layout.querySelector("#settings-preferred-ip-form")?.refreshStatus?.();
       updateSettingsNavIndicator();
     });
   });

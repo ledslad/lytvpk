@@ -10,7 +10,6 @@ export const workshopDeps = {
   TranslateWorkshopDescription: undefined,
   GetWorkshopTranslateProvider: undefined,
   GetWorkshopBrowserTarget: undefined,
-  IsSelectingIP: undefined,
   closeModal: undefined,
   openWorkshopModal: undefined,
   openWorkshopParse: undefined,

@@ -50,7 +50,8 @@ func (a *App) snapshotDownloadTasks() []persistedDownloadTask {
 		copy.Speed = ""
 		record := persistedDownloadTask{
 			Task: copy, RootDir: task.rootDir, SyncDownload: task.syncDownload,
-			PreserveExisting: task.preserveExisting, ServerMap: task.serverMap,
+			SyncCheck:        task.syncCheck,
+			PreserveExisting: task.preserveExisting, ServerMap: task.serverMap, Policy: task.policy,
 		}
 		if task.transfer != nil {
 			transferCopy := *task.transfer

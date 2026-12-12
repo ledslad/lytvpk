@@ -34,6 +34,10 @@ export function CheckModUpdates() {
   return window['go']['app']['App']['CheckModUpdates']();
 }
 
+export function CheckServerMapSync(arg1, arg2) {
+  return window['go']['app']['App']['CheckServerMapSync'](arg1, arg2);
+}
+
 export function CheckUpdate() {
   return window['go']['app']['App']['CheckUpdate']();
 }
@@ -218,6 +222,10 @@ export function GetDownloadTasks() {
   return window['go']['app']['App']['GetDownloadTasks']();
 }
 
+export function GetMCPStatus() {
+  return window['go']['app']['App']['GetMCPStatus']();
+}
+
 export function GetMapName(arg1) {
   return window['go']['app']['App']['GetMapName'](arg1);
 }
@@ -326,6 +334,10 @@ export function GetWorkshopIPSettings() {
   return window['go']['app']['App']['GetWorkshopIPSettings']();
 }
 
+export function GetWorkshopIPStatus() {
+  return window['go']['app']['App']['GetWorkshopIPStatus']();
+}
+
 export function GetWorkshopMetaEnabled() {
   return window['go']['app']['App']['GetWorkshopMetaEnabled']();
 }
@@ -418,6 +430,10 @@ export function LookupServerMapSyncProtectionWorkshop(arg1) {
   return window['go']['app']['App']['LookupServerMapSyncProtectionWorkshop'](arg1);
 }
 
+export function LookupSteamPlayer(arg1) {
+  return window['go']['app']['App']['LookupSteamPlayer'](arg1);
+}
+
 export function ManualRotateMods(arg1) {
   return window['go']['app']['App']['ManualRotateMods'](arg1);
 }
@@ -478,12 +494,24 @@ export function PreviewSnapshotRestore(arg1) {
   return window['go']['app']['App']['PreviewSnapshotRestore'](arg1);
 }
 
+export function RefreshWorkshopIP() {
+  return window['go']['app']['App']['RefreshWorkshopIP']();
+}
+
 export function RenameSnapshot(arg1, arg2) {
   return window['go']['app']['App']['RenameSnapshot'](arg1, arg2);
 }
 
 export function RenameVPKFile(arg1, arg2) {
   return window['go']['app']['App']['RenameVPKFile'](arg1, arg2);
+}
+
+export function RepairServerMap(arg1, arg2, arg3) {
+  return window['go']['app']['App']['RepairServerMap'](arg1, arg2, arg3);
+}
+
+export function ReselectWorkshopIP() {
+  return window['go']['app']['App']['ReselectWorkshopIP']();
 }
 
 export function RestartApplication() {
@@ -524,6 +552,14 @@ export function RetryDownloadTask(arg1) {
 
 export function RetryPanelMapUpload(arg1) {
   return window['go']['app']['App']['RetryPanelMapUpload'](arg1);
+}
+
+export function RevokeMCPToken() {
+  return window['go']['app']['App']['RevokeMCPToken']();
+}
+
+export function RotateMCPToken() {
+  return window['go']['app']['App']['RotateMCPToken']();
 }
 
 export function RotateMods() {
@@ -600,6 +636,14 @@ export function SetAddonListOrder(arg1) {
 
 export function SetAppUpdateCheckEnabled(arg1) {
   return window['go']['app']['App']['SetAppUpdateCheckEnabled'](arg1);
+}
+
+export function SetMCPSettings(arg1) {
+  return window['go']['app']['App']['SetMCPSettings'](arg1);
+}
+
+export function SetMaxConcurrentDownloads(arg1) {
+  return window['go']['app']['App']['SetMaxConcurrentDownloads'](arg1);
 }
 
 export function SetModRotation(arg1) {
@@ -688,6 +732,10 @@ export function StartPanelMapUpload(arg1, arg2) {
 
 export function StartProblemModScan() {
   return window['go']['app']['App']['StartProblemModScan']();
+}
+
+export function StartProblemModScanWithFixed(arg1) {
+  return window['go']['app']['App']['StartProblemModScanWithFixed'](arg1);
 }
 
 export function StartServerMapSync(arg1, arg2, arg3) {

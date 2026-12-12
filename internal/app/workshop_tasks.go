@@ -25,6 +25,15 @@ type downloadTransferState struct {
 }
 
 func (a *App) emitDownloadTaskEvent(name string, task *DownloadTask) {
+	a.publishDownloadTask(name, task)
+	if name == "task_progress" {
+		a.scheduleDownloadTasksSave()
+	} else if err := a.persistDownloadTasksNow(); err != nil {
+		log.Printf("保存下载任务记录失败: %v", err)
+	}
+}
+
+func (a *App) publishDownloadTask(name string, task *DownloadTask) {
 	// Wails supplies the events bus in its context. Tests and other headless
 	// callers have no bus; EventsEmit would terminate their process.
 	if a.ctx != nil && a.ctx.Value("events") != nil {
@@ -35,17 +44,11 @@ func (a *App) emitDownloadTaskEvent(name string, task *DownloadTask) {
 		runtime.EventsEmit(a.ctx, name, &snapshot)
 		taskManager.mu.Unlock()
 	}
-	if name == "task_progress" {
-		a.scheduleDownloadTasksSave()
-	} else if err := a.persistDownloadTasksNow(); err != nil {
-		log.Printf("保存下载任务记录失败: %v", err)
-	}
 }
 
 func (a *App) finishDownloadRun(task *DownloadTask) {
 	a.downloadPersistMu.Lock()
 	taskManager.mu.Lock()
-	task.workerActive = false
 	switch task.Status {
 	case "pausing":
 		task.Status = "paused"
@@ -104,8 +107,24 @@ func (a *App) finishDownloadRun(task *DownloadTask) {
 		}
 	}
 	taskManager.mu.Unlock()
+	if a.downloadPersistTimer != nil {
+		a.downloadPersistTimer.Stop()
+		a.downloadPersistTimer = nil
+	}
+	if a.configDir != "" {
+		if err := a.writeDownloadTaskStore(a.snapshotDownloadTasks()); err != nil {
+			log.Printf("保存下载最终状态失败: %v", err)
+		}
+	}
+	taskManager.mu.Lock()
+	task.workerActive = false
+	check := task.Status == "completed" && task.syncDownload && task.syncCheck.State == "checking" && task.syncCheck.ID != ""
+	taskManager.mu.Unlock()
 	a.downloadPersistMu.Unlock()
-	a.emitDownloadTaskEvent("task_updated", task)
+	a.publishDownloadTask("task_updated", task)
+	if check {
+		a.queueSyncCheck(task)
+	}
 }
 
 func (a *App) beginDownloadFinalizing(ctx context.Context, task *DownloadTask) bool {

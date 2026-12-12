@@ -23,12 +23,14 @@ const initialNetwork = {
   workshopDNS: { mode: "dnspod", customAddress: "" },
   workshopPreferredIP: true,
   workshopFixedIP: "",
+  workshopIPOperator: "",
 };
 const changedNetwork = {
   apiLine: "backup",
   workshopDNS: { mode: "custom", customAddress: "2001:db8::53" },
   workshopPreferredIP: false,
   workshopFixedIP: "192.0.2.8",
+  workshopIPOperator: "联通",
 };
 
 function networkFields(config) {
@@ -53,10 +55,13 @@ test.after(() => {
 
 test("an old general snapshot preserves independently confirmed network settings", async () => {
   const stale = getConfig();
-  updateConfigCache(changedNetwork);
+  assert.equal(stale.maxConcurrentDownloads, 5);
+  updateConfigCache({ ...changedNetwork, maxConcurrentDownloads: 0 });
   await saveConfig({ ...stale, theme: "dark", displayMode: "card" });
   assert.deepEqual(networkFields(getConfig()), changedNetwork);
   assert.deepEqual(networkFields(writes[0]), changedNetwork);
+  assert.equal(getConfig().maxConcurrentDownloads, 0);
+  assert.equal(writes[0].maxConcurrentDownloads, 0);
   assert.equal(getConfig().theme, "dark");
   assert.equal(getConfig().displayMode, "card");
   assert.equal(writes[0].theme, "dark");
@@ -130,6 +135,7 @@ test("old configuration initialization still loads explicit network settings", a
     workshopPreferredIP: false,
     workshopFixedIP: "192.0.2.7",
     workshopDNS: { mode: "system", customAddress: "" },
+    workshopIPOperator: "",
   });
   assert.equal(config.migrationVersion, 1);
   assert.equal(config.theme, "dark");

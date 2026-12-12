@@ -16,8 +16,7 @@ const hooks = registerHooks({
 });
 const { initConfig, getConfig, saveConfig, updateConfigCache } = await import(configURL);
 const { appendAPILineSettings, updateAPILineStatus } = await import("../src/js/features/settings/api-line.js");
-globalThis.window = { addEventListener() {} };
-const { loadIPOptionsForDropdown } = await import("../src/js/features/settings/settings-page.js");
+const { loadIPOptionsForDropdown } = await import("../src/js/features/settings/preferred-ip.js");
 hooks.deregister();
 
 class Element {
@@ -47,6 +46,9 @@ class Element {
   setAttribute(name, value) { this.attributes.set(name, value); }
   addEventListener(type, listener) { this.listeners.set(type, listener); }
   dispatch(type) { return this.listeners.get(type)?.({ preventDefault() {} }); }
+  closest(selector) {
+    return selector === this.tagName || selector === `#${this.id}` ? this : this.parent?.closest(selector) ?? null;
+  }
   querySelectorAll(selector) {
     return this.children.flatMap((child) => [
       ...(selector === child.tagName || selector === `#${child.id}` ? [child] : []),
@@ -79,7 +81,6 @@ test.beforeEach(async () => {
 test.afterEach(() => { container.connected = false; });
 test.after(() => {
   delete globalThis.document;
-  delete globalThis.window;
   delete globalThis.__apiLineSettings;
 });
 

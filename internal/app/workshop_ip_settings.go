@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/netip"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"vpk-manager/internal/network"
 
@@ -12,15 +15,16 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// WorkshopIPSettings is saved as one pair using the existing configuration fields.
+// WorkshopIPSettings is persisted and applied as one configuration update.
 type WorkshopIPSettings struct {
-	Enabled bool   `json:"enabled"`
-	FixedIP string `json:"fixedIP"`
+	Enabled  bool   `json:"enabled"`
+	FixedIP  string `json:"fixedIP"`
+	Operator string `json:"operator"`
 }
 
 type workshopIPSettingsSelector interface {
-	SetFixedIP(string)
-	GetBestIP(string) string
+	ApplySettings(enabled bool, fixedIP, operator string)
+	RefreshRouteContext(context.Context, bool, func()) (network.IPOption, error)
 }
 
 type workshopIPSelectionPolicy uint8
@@ -40,11 +44,69 @@ func normalizeWorkshopIPSettings(settings WorkshopIPSettings) (WorkshopIPSetting
 		}
 		settings.FixedIP = address.Unmap().String()
 	}
-	return settings, nil
+	operator, err := normalizeWorkshopIPOperator(settings.Operator)
+	settings.Operator = operator
+	return settings, err
+}
+
+func normalizeWorkshopIPOperator(operator string) (string, error) {
+	switch operator = strings.TrimSpace(operator); operator {
+	case "", "电信", "移动", "联通":
+		return operator, nil
+	default:
+		return "", errors.New("请选择电信、移动、联通或不指定运营商")
+	}
 }
 
 func (a *App) workshopIPSettingsLocked() WorkshopIPSettings {
-	return WorkshopIPSettings{Enabled: a.workshopPreferredIP, FixedIP: a.workshopFixedIP}
+	return WorkshopIPSettings{Enabled: a.workshopPreferredIP, FixedIP: a.workshopFixedIP, Operator: a.workshopIPOperator}
+}
+
+func (a *App) GetWorkshopIPStatus() network.IPRouteStatus {
+	return network.GlobalIPSelector.RouteStatus()
+}
+
+func (a *App) RefreshWorkshopIP() error {
+	settings := a.GetWorkshopIPSettings()
+	if !settings.Enabled || settings.FixedIP != "" {
+		return errors.New("请先开启自动优选")
+	}
+	return a.queueWorkshopIPSelection(settings, network.GlobalIPSelector, true)
+}
+
+func (a *App) saveWorkshopRoute() {
+	if a.configDir == "" {
+		return
+	}
+	if err := network.GlobalIPSelector.SaveRoute(filepath.Join(a.configDir, "workshop-route.json")); err != nil {
+		log.Printf("保存优选线路缓存失败: %v", err)
+	}
+}
+
+func (a *App) startWorkshopRouteMonitor() {
+	settings := a.GetWorkshopIPSettings()
+	if settings.Enabled && settings.FixedIP == "" && a.configDir != "" {
+		if err := network.GlobalIPSelector.RestoreRoute(filepath.Join(a.configDir, "workshop-route.json")); err != nil {
+			log.Printf("读取优选线路缓存失败: %v", err)
+		}
+	}
+	a.startWorkshopIPSelection()
+	ctx := a.ctx
+	if ctx == nil {
+		return
+	}
+	var check func()
+	check = func() {
+		if ctx.Err() != nil {
+			return
+		}
+		current := a.GetWorkshopIPSettings()
+		if current.Enabled && current.FixedIP == "" && a.GetWorkshopIPStatus().State == "idle" {
+			a.startWorkshopIPSelection()
+		}
+		time.AfterFunc(time.Minute, check)
+	}
+	time.AfterFunc(time.Minute, check)
 }
 
 func (a *App) GetWorkshopIPSettings() WorkshopIPSettings {
@@ -54,17 +116,47 @@ func (a *App) GetWorkshopIPSettings() WorkshopIPSettings {
 }
 
 func (a *App) SetWorkshopIPSettings(settings WorkshopIPSettings) error {
-	settings, err := normalizeWorkshopIPSettings(settings)
-	if err != nil {
-		return err
-	}
 	return a.saveWorkshopIPSettings(func(WorkshopIPSettings) WorkshopIPSettings {
 		return settings
 	}, workshopIPSelectionOnChange, network.GlobalIPSelector)
 }
 
+func (a *App) ReselectWorkshopIP() error {
+	a.mu.RLock()
+	settings := a.workshopIPSettingsLocked()
+	appCtx := a.ctx
+	a.mu.RUnlock()
+	if !settings.Enabled || settings.FixedIP != "" {
+		return errors.New("请先开启自动优选 IP")
+	}
+	return a.runWorkshopIPSelection(appCtx, settings, network.GlobalIPSelector, true)
+}
+
+func (a *App) runWorkshopIPSelection(appCtx context.Context, expected WorkshopIPSettings, selector workshopIPSettingsSelector, force bool) error {
+	ctx := appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	started := false
+	_, err := selector.RefreshRouteContext(ctx, force, func() {
+		started = true
+		if appCtx != nil && appCtx.Err() == nil {
+			runtime.EventsEmit(appCtx, "ip_selection_start", nil)
+		}
+	})
+	if started && ctx.Err() == nil {
+		if selector == network.GlobalIPSelector && a.GetWorkshopIPSettings() == expected {
+			a.saveWorkshopRoute()
+		}
+		if appCtx != nil {
+			runtime.EventsEmit(appCtx, "ip_selection_end", nil)
+		}
+	}
+	return err
+}
+
 // The updater runs under both configuration locks so legacy single-field calls
-// cannot restore the other field from a stale, separately captured pair.
+// cannot restore obsolete settings.
 func (a *App) saveWorkshopIPSettings(update func(WorkshopIPSettings) WorkshopIPSettings, policy workshopIPSelectionPolicy, selector workshopIPSettingsSelector) error {
 	a.configWriteMu.Lock()
 	a.mu.Lock()
@@ -78,6 +170,10 @@ func (a *App) saveWorkshopIPSettings(update func(WorkshopIPSettings) WorkshopIPS
 	snapshot := a.snapshotConfigLocked()
 	snapshot.WorkshopPreferredIP = &settings.Enabled
 	snapshot.WorkshopFixedIP = &settings.FixedIP
+	snapshot.WorkshopIPOperator = settings.Operator
+	if snapshot.MigrationVersion < configMigrationVersion {
+		snapshot.MigrationVersion = configMigrationVersion
+	}
 	if err := a.writeConfigFileLocked(snapshot); err != nil {
 		a.mu.Unlock()
 		a.configWriteMu.Unlock()
@@ -85,20 +181,20 @@ func (a *App) saveWorkshopIPSettings(update func(WorkshopIPSettings) WorkshopIPS
 	}
 	a.workshopPreferredIP = settings.Enabled
 	a.workshopFixedIP = settings.FixedIP
-	if previous.FixedIP != settings.FixedIP {
-		// Clearing a fixed IP also clears the selector's automatic result. Keep
-		// that established behavior only for an actual mode/address change.
-		selector.SetFixedIP(settings.FixedIP)
+	a.workshopIPOperator = settings.Operator
+	a.migrationVersion = snapshot.MigrationVersion
+	if previous != settings {
+		selector.ApplySettings(settings.Enabled, settings.FixedIP, settings.Operator)
 	}
 	a.mu.Unlock()
 	a.configWriteMu.Unlock()
 
 	startAuto := settings.Enabled && settings.FixedIP == "" &&
-		policy == workshopIPSelectionOnChange && (!previous.Enabled || previous.FixedIP != settings.FixedIP)
+		policy == workshopIPSelectionOnChange && previous != settings
 	if policy == workshopIPSelectionOnEnable && settings.Enabled {
 		a.startWorkshopIPSelectionWithSelector(selector)
 	} else if startAuto {
-		a.queueWorkshopIPSelection(settings, selector)
+		a.queueWorkshopIPSelection(settings, selector, false)
 	}
 	return nil
 }
@@ -115,7 +211,7 @@ func (a *App) startWorkshopIPSelectionWithSelector(selector workshopIPSettingsSe
 		return
 	}
 	if settings.FixedIP == "" {
-		a.queueWorkshopIPSelection(settings, selector)
+		a.queueWorkshopIPSelection(settings, selector, false)
 		return
 	}
 	// Startup has always notified the UI when a saved fixed address is ready.
@@ -128,18 +224,18 @@ func (a *App) startWorkshopIPSelectionWithSelector(selector workshopIPSettingsSe
 	}
 }
 
-func (a *App) queueWorkshopIPSelection(expected WorkshopIPSettings, selector workshopIPSettingsSelector) {
+func (a *App) queueWorkshopIPSelection(expected WorkshopIPSettings, selector workshopIPSettingsSelector, force bool) error {
 	a.mu.RLock()
 	pool := a.goroutinePool
 	ctx := a.ctx
 	a.mu.RUnlock()
 	if pool == nil || pool.IsClosed() || (ctx != nil && ctx.Err() != nil) {
-		return
+		return errors.New("优选服务不可用")
 	}
 	// The bounded application pool can be occupied by scanning/import tasks.
 	// Its blocking Submit would keep the settings UI waiting after persistence
 	// already succeeded. The existing default pool admits this independent
-	// background job immediately; GetBestIP retains its selection deduplication.
+	// background job immediately; the selector deduplicates probes.
 	if err := ants.Submit(func() {
 		a.mu.RLock()
 		current := a.workshopIPSettingsLocked()
@@ -148,16 +244,14 @@ func (a *App) queueWorkshopIPSelection(expected WorkshopIPSettings, selector wor
 		if pool.IsClosed() || current != expected || !current.Enabled || current.FixedIP != "" || (ctx != nil && ctx.Err() != nil) {
 			return
 		}
-		if ctx != nil {
-			runtime.EventsEmit(ctx, "ip_selection_start", nil)
-			defer runtime.EventsEmit(ctx, "ip_selection_end", nil)
+		if err := a.runWorkshopIPSelection(ctx, expected, selector, force); err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("后台优选 IP: %v", err)
 		}
-		// GetBestIP retains the original cached-result, candidate and speed-test
-		// behavior. It reads the selector's current fixed IP before any testing.
-		selector.GetBestIP("https://steamuserimages-a.akamaihd.net/ugc/test")
 	}); err != nil {
 		// Persistence already succeeded. A full/closed worker pool must not be
 		// reported as a failed settings save or roll back the saved selection.
 		log.Printf("无法启动优选 IP 任务: %v", err)
+		return err
 	}
+	return nil
 }

@@ -78,6 +78,8 @@ type DownloadTask struct {
 	preserveExisting bool
 	workerActive     bool
 	serverMap        *ServerSyncMap
+	syncCheck        syncDownloadCheck
+	policy           workshopDownloadPolicy
 }
 
 // TaskManager manages download tasks
@@ -270,6 +272,7 @@ func (a *App) ResumeDownloadTask(taskID string) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	task.cancelFunc = cancel
+	task.workerActive = true
 	task.Status = "pending"
 	task.Error = ""
 	task.Speed = ""
@@ -287,7 +290,7 @@ func (a *App) ResumeDownloadTask(taskID string) error {
 	a.downloadExitMu.Unlock()
 	gateUnlocked = true
 	a.emitDownloadTaskEvent("task_updated", task)
-	go a.processDownloadTask(ctx, task, task.FileUrl)
+	a.enqueueDownload(ctx, task)
 	return nil
 }
 
@@ -340,6 +343,7 @@ func (a *App) RetryDownloadTask(taskID string) error {
 	}
 
 	// Reset task state
+	task.workerActive = true
 	task.Status = "pending"
 	task.Progress = 0
 	task.DownloadedSize = 0
@@ -358,7 +362,7 @@ func (a *App) RetryDownloadTask(taskID string) error {
 
 	a.emitDownloadTaskEvent("task_updated", task)
 
-	go a.processDownloadTask(ctx, task, task.FileUrl)
+	a.enqueueDownload(ctx, task)
 	return nil
 }
 
@@ -489,7 +493,13 @@ func (a *App) getWorkshopDetailsGroup(rootID string) (WorkshopDetailsGroup, erro
 }
 
 func (a *App) getWorkshopDetailsGroupWithOperation(operation apiOperation, rootID string) (WorkshopDetailsGroup, error) {
-	details, err := a.fetchWorkshopDetailsWithOperation(operation, workshopPayload([]string{rootID}))
+	return parseWorkshopDetailsGroup(rootID, func(ids []string) ([]WorkshopFileDetails, error) {
+		return a.fetchWorkshopDetailsWithOperation(operation, workshopPayload(ids))
+	})
+}
+
+func parseWorkshopDetailsGroup(rootID string, fetch func([]string) ([]WorkshopFileDetails, error)) (WorkshopDetailsGroup, error) {
+	details, err := fetch([]string{rootID})
 	if err != nil {
 		return WorkshopDetailsGroup{}, err
 	}
@@ -509,7 +519,7 @@ func (a *App) getWorkshopDetailsGroupWithOperation(operation apiOperation, rootI
 		}
 
 		if len(childIDs) > 0 {
-			childrenDetails, err = a.fetchWorkshopDetailsWithOperation(operation, workshopPayload(childIDs))
+			childrenDetails, err = fetch(childIDs)
 			if err != nil {
 				return WorkshopDetailsGroup{}, fmt.Errorf("获取合集子项失败: %w", err)
 			}
@@ -568,6 +578,10 @@ func (a *App) fetchWorkshopDetails(payload string) ([]WorkshopFileDetails, error
 }
 
 func (a *App) fetchWorkshopDetailsWithOperation(operation apiOperation, payload string) ([]WorkshopFileDetails, error) {
+	return fetchWorkshopParseRows[WorkshopFileDetails](a, operation, payload)
+}
+
+func fetchWorkshopParseRows[Row any](a *App, operation apiOperation, payload string) ([]Row, error) {
 	// Decode decimal IDs without a floating-point round trip. Send strings so
 	// JavaScript Workers also preserve every uint64 digit when reading JSON.
 	var values []json.RawMessage
@@ -593,14 +607,14 @@ func (a *App) fetchWorkshopDetailsWithOperation(operation apiOperation, payload 
 		}
 		ids[index] = strconv.FormatUint(id, 10)
 	}
-	var details []WorkshopFileDetails
+	var details []Row
 	for start := 0; start < len(ids); start += workshopParseBatchSize {
 		body, err := json.Marshal(ids[start:min(start+workshopParseBatchSize, len(ids))])
 		if err != nil {
 			return nil, fmt.Errorf("无法构建工坊解析请求")
 		}
-		batch, err := a.fetchWorkshopDetailsBatch(operation, body)
-		if err != nil {
+		var batch []Row
+		if err := a.fetchWorkshopParseBatch(operation, body, &batch); err != nil {
 			return nil, err
 		}
 		details = append(details, batch...)
@@ -608,26 +622,25 @@ func (a *App) fetchWorkshopDetailsWithOperation(operation apiOperation, payload 
 	return details, nil
 }
 
-func (a *App) fetchWorkshopDetailsBatch(operation apiOperation, payload []byte) ([]WorkshopFileDetails, error) {
+func (a *App) fetchWorkshopParseBatch(operation apiOperation, payload []byte, result any) error {
 	req, err := http.NewRequestWithContext(operation.ctx, http.MethodPost, operation.endpoints.ParseURL, bytes.NewReader(payload))
 	if err != nil {
-		return nil, network.NewAPIRequestError(operation.line, err)
+		return network.NewAPIRequestError(operation.line, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "LytVPK")
 	resp, err := operation.clients.parser.Do(req)
 	if err != nil {
-		return nil, network.NewAPIRequestError(operation.line, err)
+		return network.NewAPIRequestError(operation.line, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, network.NewAPIStatusError(operation.line, resp.StatusCode, resp.Header.Get("Retry-After"))
+		return network.NewAPIStatusError(operation.line, resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
-	var details []WorkshopFileDetails
-	if err := json.NewDecoder(resp.Body).Decode(&details); err != nil {
-		return nil, network.NewAPIRequestError(operation.line, err)
+	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
+		return network.NewAPIRequestError(operation.line, err)
 	}
-	return details, nil
+	return nil
 }
 
 func (a *App) processDetails(details []WorkshopFileDetails) ([]WorkshopFileDetails, error) {

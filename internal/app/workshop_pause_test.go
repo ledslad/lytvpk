@@ -140,7 +140,8 @@ func waitPauseTestTask(t *testing.T, id string, want func(DownloadTask) bool) Do
 	defer ticker.Stop()
 	for {
 		snapshot := pauseTestSnapshot(t, id)
-		if want(snapshot) {
+		terminal := snapshot.Status == "completed" || snapshot.Status == "failed" || snapshot.Status == "paused" || snapshot.Status == "cancelled"
+		if want(snapshot) && (!terminal || !snapshot.workerActive) {
 			return snapshot
 		}
 		select {

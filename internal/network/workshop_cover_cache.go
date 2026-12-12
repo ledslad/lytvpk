@@ -1,0 +1,104 @@
+package network
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"image"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+func thumbnailDirectory() string {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Join(base, "LytVPK", "covers-v1")
+	if os.MkdirAll(dir, 0700) != nil {
+		return ""
+	}
+	return dir
+}
+
+// 1024 bounded slots, no directory sweeps. A collision is a cache miss.
+func (s *workshopThumbnailProxy) coverPath(k workshopThumbnailCacheKey) (string, [32]byte) {
+	digest := sha256.Sum256([]byte(k.url))
+	return filepath.Join(s.diskDir, fmt.Sprintf("%03x.cover", binary.BigEndian.Uint16(digest[:2])%1024)), digest
+}
+
+func (s *workshopThumbnailProxy) loadThumbnail(k workshopThumbnailCacheKey) (workshopThumbnailFrame, bool) {
+	var empty workshopThumbnailFrame
+	if s.diskDir == "" {
+		return empty, false
+	}
+	path, key := s.coverPath(k)
+	f, err := os.Open(path)
+	if err != nil {
+		return empty, false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || time.Since(st.ModTime()) > 14*24*time.Hour {
+		return empty, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, workshopThumbnailFrameOutput+65))
+	if err != nil || len(raw) <= 64 || len(raw) > workshopThumbnailFrameOutput+64 || !bytes.Equal(raw[:32], key[:]) {
+		return empty, false
+	}
+	data := raw[64:]
+	digest := sha256.Sum256(data)
+	if !bytes.Equal(raw[32:64], digest[:]) {
+		return empty, false
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || max(cfg.Width, cfg.Height) > workshopThumbnailEdge || (format != "jpeg" && format != "png" && format != "gif") {
+		return empty, false
+	}
+	return workshopThumbnailFrame{mime: http.DetectContentType(data), data: data, expires: time.Now().Add(workshopThumbnailCacheAge)}, true
+}
+
+func (s *workshopThumbnailProxy) saveThumbnail(k workshopThumbnailCacheKey, data []byte) {
+	if s.diskDir == "" || len(data) > workshopThumbnailFrameOutput {
+		return
+	}
+	path, key := s.coverPath(k)
+	digest := sha256.Sum256(data)
+	f, err := os.CreateTemp(s.diskDir, ".cover-*")
+	if err != nil {
+		return
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(append(append(key[:], digest[:]...), data...))
+	if f.Close() != nil || err != nil {
+		return
+	}
+	// Cache writes are optional; use an atomic replacement even on collisions.
+	_ = os.Rename(f.Name(), path)
+}
+
+func (s *workshopThumbnailProxy) imageIP() string {
+	if s.selector == nil {
+		return ""
+	}
+	ip := s.selector.GetCachedBestIP()
+	if ip == "" || ip == s.selector.GetFixedIP() {
+		return ip
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ip == s.failedImageIP && time.Now().Before(s.imageRetryAt) {
+		return ""
+	}
+	return ip
+}
+
+func (s *workshopThumbnailProxy) imageFailed(ip string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failedImageIP, s.imageRetryAt = ip, time.Now().Add(10*time.Minute)
+}

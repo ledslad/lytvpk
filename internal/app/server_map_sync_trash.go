@@ -238,7 +238,7 @@ func (a *App) RestoreServerMapSyncTrashAll(previewID string) (ServerMapSyncTrash
 	if err != nil {
 		return result, err
 	}
-	a.mapSyncPlan = nil
+	a.resetMapSync()
 	for i := len(batches) - 1; i >= 0; i-- {
 		batch := batches[i]
 		filesByBase := make(map[string][]ServerSyncLocal)
@@ -299,7 +299,7 @@ func (a *App) restoreServerMapSyncTrash(previewID, batchName, filename string, l
 				files = append(files, file)
 			}
 		}
-		a.mapSyncPlan = nil
+		a.resetMapSync()
 		return restoreSyncTrashFiles(preview.Directory, batch.Name, files)
 	}
 	return 0, errors.New("没有找到可恢复的同步隔离文件")
@@ -367,7 +367,7 @@ func (a *App) ClearServerMapSyncTrash(previewID string) (ServerMapSyncTrashResul
 	if previewID == "" || preview.ID != previewID {
 		return result, errors.New("本机目录或回收站内容已改变，请重新点击清空回收站并确认")
 	}
-	a.mapSyncPlan = nil
+	a.resetMapSync()
 	for _, batch := range batches {
 		dir := filepath.Join(preview.Directory, "disabled", batch.Name)
 		failed := false

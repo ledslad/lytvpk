@@ -475,17 +475,15 @@ for (const page of [1, 2]) {
     workshopDeps.FetchWorkshopList = (opts) => { pages.push(opts.page); return pending.promise; };
     browserState.page = page;
     element("browser-scroll-container").scrollTop = page === 2 ? 450 : 0;
-    await loadWorkshopList();
+    const loading = loadWorkshopList();
     assert.equal(browserState.loading, true);
     assert.equal(element("browser-loading").dataset.loadingMode, page > 1 ? "more" : "initial");
-    assert.match(element("browser-loading").textContent, /正在优选/);
+    assert.doesNotMatch(element("browser-loading").textContent, /正在优选/);
     await element("browser-scroll-container").dispatch("scroll");
     await element("browser-load-more").click();
     assert.equal(browserState.page, page);
-    assert.deepEqual(pages, []);
-
+    assert.deepEqual(pages, [page]);
     selecting = false;
-    t.mock.timers.tick(1000);
     await settle();
     assert.deepEqual(pages, [page]);
     assert.equal(browserState.loading, true);
@@ -496,22 +494,19 @@ for (const page of [1, 2]) {
       assert.match(element("browser-loading").textContent, /正在加载更多/);
     }
     pending.resolve({ items: [item("resolved")] });
+    await loading;
     await settle();
     assert.equal(browserState.loading, false);
     assert.equal(element("browser-loading").classList.contains("hidden"), true);
   });
 }
 
-test("a failed IP wait on an append page unlocks a footer-mode retry without discarding cards", async (t) => {
+test("an append request failure unlocks a footer-mode retry without discarding cards", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   workshopDeps.FetchWorkshopList = async () => ({ items: [item("first")] });
   await loadWorkshopList();
   const existing = element("browser-grid").querySelector(".workshop-card");
-  let checks = 0;
-  workshopDeps.IsSelectingIP = async () => {
-    if (++checks === 1) return true;
-    throw new Error("metadata unavailable");
-  };
+  workshopDeps.FetchWorkshopList = async () => { throw new Error("metadata unavailable"); };
   browserState.page = 2;
   await loadWorkshopList();
   t.mock.timers.tick(1000);
@@ -709,38 +704,13 @@ test("an append while the list is hidden restores the visible scroll position af
   assert.equal(scroll.scrollHeight, 20 * cardHeight + 19 * rowGap);
 });
 
-test("IP-selection metadata failures show a retryable error without sending a list request", async () => {
+test("IP selection and metadata failures cannot block workshop browsing", async () => {
   let requests = 0;
   workshopDeps.IsSelectingIP = async () => { throw new Error("metadata unavailable"); };
   workshopDeps.FetchWorkshopList = async () => { requests++; return { items: [] }; };
   await loadWorkshopList();
-  const card = errorCard();
-  assert.match(card.textContent, /网络优选状态/);
-  assert.equal(element("browser-load-more").classList.contains("hidden"), true);
-  assert.equal(browserState.loading, false);
-  assert.equal(requests, 0);
-  workshopDeps.IsSelectingIP = async () => false;
-  await button(card, "重新查询").click();
-  await settle();
   assert.equal(requests, 1);
-});
-
-test("IP-selection polling failures stop polling and display the shared failure view", async (t) => {
-  t.mock.timers.enable({ apis: ["setInterval"] });
-  let checks = 0;
-  workshopDeps.IsSelectingIP = async () => {
-    if (++checks === 1) return true;
-    throw new Error("metadata unavailable");
-  };
-  await loadWorkshopList();
-  t.mock.timers.tick(1000);
-  await settle();
-  assert.match(errorCard().textContent, /网络优选状态/);
-  assert.equal(element("browser-load-more").classList.contains("hidden"), true);
-  assert.equal(element("browser-loading").classList.contains("hidden"), true);
-  t.mock.timers.tick(5000);
-  await settle();
-  assert.equal(checks, 2);
+  assert.equal(browserState.loading, false);
 });
 
 test("detail errors retain safe specifics, manual retry and navigation without changing line", async () => {

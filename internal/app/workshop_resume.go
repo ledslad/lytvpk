@@ -210,63 +210,42 @@ func (a *App) downloadSingle(ctx context.Context, task *DownloadTask, downloadUR
 	defer cancelRequest(nil)
 	transport := buildDownloadTransport(bestIP, downloadURL)
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport}
-	var resp *http.Response
-	for {
-		for attempt := 0; attempt < 3; attempt++ {
-			if attempt > 0 {
-				timer := time.NewTimer(2 * time.Second)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return "", "", ctx.Err()
-				case <-timer.C:
-				}
-			}
-			req, reqErr := http.NewRequestWithContext(requestContext, http.MethodGet, downloadURL, nil)
-			if reqErr != nil {
-				return "", "", reqErr
-			}
-			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-			req.Header.Set("Referer", "https://steamcommunity.com/")
-			req.Header.Set("Accept", "*/*")
-			req.Header.Set("Accept-Encoding", "identity")
-			if offset > 0 && state.validator != "" {
-				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-				req.Header.Set("If-Range", state.validator)
-			}
-			resp, reqErr = client.Do(req)
-			if reqErr != nil {
-				if ctx.Err() != nil {
-					return "", "", ctx.Err()
-				}
-				if attempt == 2 {
-					return "", "", reqErr
-				}
-				continue
-			}
-			if resp.StatusCode == http.StatusOK || (offset > 0 && state.validator != "" && resp.StatusCode == http.StatusPartialContent) {
-				break
-			}
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusNotFound || attempt == 2 {
-				return "", "", fmt.Errorf("HTTP status: %d", resp.StatusCode)
-			}
+	client := newWorkshopDownloadClient(transport, 0, task.policy != "")
+	req, reqErr := http.NewRequestWithContext(requestContext, http.MethodGet, downloadURL, nil)
+	if reqErr != nil {
+		return "", "", reqErr
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", "https://steamcommunity.com/")
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Encoding", "identity")
+	if offset > 0 && state.validator != "" {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		req.Header.Set("If-Range", state.validator)
+	}
+	resp, reqErr := downloadRequest(client, req)
+	if reqErr != nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
 		}
-		if err := ctx.Err(); err != nil {
-			resp.Body.Close()
-			return "", "", err
-		}
-		if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
-			resp.Body.Close()
-			return "", "", fmt.Errorf("unsupported content encoding: %s", encoding)
-		}
-		contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		if contentType == "text/html" || contentType == "application/json" {
-			resp.Body.Close()
-			return "", "", fmt.Errorf("invalid content type: %s", contentType)
-		}
-		break
+		return "", "", reqErr
+	}
+	if resp.StatusCode != http.StatusOK && !(offset > 0 && state.validator != "" && resp.StatusCode == http.StatusPartialContent) {
+		resp.Body.Close()
+		return "", "", transferStatus(resp.StatusCode)
+	}
+	if err := ctx.Err(); err != nil {
+		resp.Body.Close()
+		return "", "", err
+	}
+	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		resp.Body.Close()
+		return "", "", fmt.Errorf("unsupported content encoding: %s", encoding)
+	}
+	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if contentType == "text/html" || contentType == "application/json" {
+		resp.Body.Close()
+		return "", "", fmt.Errorf("invalid content type: %s", contentType)
 	}
 	defer resp.Body.Close()
 

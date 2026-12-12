@@ -3,12 +3,13 @@ package network
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +23,9 @@ const (
 )
 
 type IPOption struct {
-	IP       string `json:"ip"`
-	Category string `json:"category"`
+	IP        string `json:"ip"`
+	Category  string `json:"category"`
+	Recommend string `json:"recommend,omitempty"`
 }
 
 // Embedded Steam CDN IP list (Fallback)
@@ -54,22 +56,28 @@ func decodeIPOptions(body io.Reader) ([]IPOption, error) {
 
 func normalizeIPOptions(options []IPOption) []IPOption {
 	normalized := make([]IPOption, 0, len(options))
-	seen := make(map[string]struct{}, len(options))
+	seen := make(map[string]int, len(options))
 	for _, option := range options {
-		ip := strings.TrimSpace(option.IP)
-		if ip == "" || net.ParseIP(ip) == nil {
+		address, err := netip.ParseAddr(strings.TrimSpace(option.IP))
+		if err != nil || address.Zone() != "" {
 			continue
 		}
-		if _, exists := seen[ip]; exists {
+		option.IP = address.Unmap().String()
+		option.Recommend = strings.TrimSpace(option.Recommend)
+		if index, exists := seen[option.IP]; exists {
+			if option.Recommend != "" {
+				previous := &normalized[index]
+				previous.Recommend = strings.Trim(previous.Recommend+","+option.Recommend, ",")
+			}
 			continue
 		}
 
-		category := strings.TrimSpace(option.Category)
-		if category == "" {
-			category = uncategorizedIPCategory
+		option.Category = strings.TrimSpace(option.Category)
+		if option.Category == "" {
+			option.Category = uncategorizedIPCategory
 		}
-		normalized = append(normalized, IPOption{IP: ip, Category: category})
-		seen[ip] = struct{}{}
+		seen[option.IP] = len(normalized)
+		normalized = append(normalized, option)
 	}
 	return normalized
 }
@@ -172,13 +180,26 @@ type ipOptionsLoad struct {
 	err     error
 }
 
+type ipSelection struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	operator string
+}
+
 type IPSelector struct {
 	cachedBestIP        string
 	cachedBestCategory  string
 	cachedSpeed         float64 // Cached download speed in MB/s
+	latencyMS           int64
+	backups             []routeResult
 	lastCheck           time.Time
-	isSelecting         bool
+	refreshRestored     bool
+	failedUntil         map[string]time.Time
+	retryAt             time.Time
+	selection           *ipSelection
+	disabled            bool
 	fixedIP             string
+	operator            string
 	ipOptions           []IPOption
 	ipOptionsLoaded     bool
 	apiLine             APILine
@@ -186,13 +207,14 @@ type IPSelector struct {
 	ipOptionsLoad       *ipOptionsLoad
 	ipOptionsError      error
 	ipCategories        map[string]string
+	routeWriteMu        sync.Mutex
 	mu                  sync.RWMutex
 }
 
 var GlobalIPSelector = &IPSelector{}
 
-// SetAPILine only invalidates candidate metadata. Existing best/fixed choices
-// and transfers that already use them keep their current addresses.
+// SetAPILine keeps existing best/fixed choices and prevents an in-progress
+// selection from saving a result from the previous line.
 func (s *IPSelector) SetAPILine(line APILine) {
 	line = normalizeIPPoolAPILine(line)
 	s.mu.Lock()
@@ -201,6 +223,11 @@ func (s *IPSelector) SetAPILine(line APILine) {
 		return
 	}
 	s.apiLine = line
+	s.invalidateSelectionLocked()
+	s.invalidateIPOptionsLocked()
+}
+
+func (s *IPSelector) invalidateIPOptionsLocked() {
 	s.ipOptionsGeneration++
 	s.ipOptions = nil
 	s.ipOptionsLoaded = false
@@ -230,21 +257,39 @@ func (s *IPSelector) InvalidateFailedIPOptions() {
 	if !s.ipOptionsLoaded || s.ipOptionsError == nil || s.ipOptionsLoad != nil {
 		return
 	}
-	s.ipOptionsGeneration++
-	s.ipOptions = nil
-	s.ipOptionsLoaded = false
-	s.ipCategories = nil
-	s.ipOptionsError = nil
+	s.invalidateIPOptionsLocked()
 }
 
 func (s *IPSelector) SetFixedIP(ip string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fixedIP = ip
-	if ip == "" {
-		s.cachedBestIP = ""
-		s.cachedBestCategory = ""
-		s.cachedSpeed = 0
+	s.applySettingsLocked(!s.disabled, ip, s.operator)
+}
+
+// ApplySettings atomically applies the saved modes and invalidates stale work.
+func (s *IPSelector) ApplySettings(enabled bool, fixedIP, operator string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.applySettingsLocked(enabled, fixedIP, operator)
+}
+
+func (s *IPSelector) applySettingsLocked(enabled bool, fixedIP, operator string) {
+	disabled := !enabled
+	if disabled == s.disabled && fixedIP == s.fixedIP && operator == s.operator {
+		return
+	}
+	if operator != s.operator || (fixedIP == "" && fixedIP != s.fixedIP) {
+		s.clearRouteLocked()
+		s.retryAt = time.Time{}
+	}
+	s.disabled, s.fixedIP, s.operator = disabled, fixedIP, operator
+	s.invalidateSelectionLocked()
+}
+
+func (s *IPSelector) invalidateSelectionLocked() {
+	if s.selection != nil {
+		s.selection.cancel()
+		s.selection = nil
 	}
 }
 
@@ -257,39 +302,76 @@ func (s *IPSelector) GetFixedIP() string {
 func (s *IPSelector) IsSelecting() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.fixedIP != "" {
-		return false
-	}
-	return s.isSelecting
+	return !s.disabled && s.fixedIP == "" && s.selection != nil
 }
 
 func (s *IPSelector) GetCachedSpeed() float64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireSelectionLocked()
 	return s.cachedSpeed
 }
 
-func (s *IPSelector) GetBestIP(testUrl string) string {
-	s.mu.RLock()
-	// 如果有固定IP，直接使用
-	if s.fixedIP != "" {
-		defer s.mu.RUnlock()
-		return s.fixedIP
-	}
-	// 如果有缓存，直接使用（生命周期为整个程序运行期间）
-	if s.cachedBestIP != "" {
-		defer s.mu.RUnlock()
-		// fmt.Printf("[IPSelector] Using cached best IP: %s\n", s.cachedBestIP)
-		return s.cachedBestIP
-	}
-	s.mu.RUnlock()
+func IsSteamDownloadURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.User == nil && u.Port() == "" && strings.EqualFold(u.Hostname(), steamCDNDomain)
+}
 
-	return s.refreshBestIP(testUrl)
+func (s *IPSelector) MarkFailed(ip string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ip == "" || ip == s.fixedIP {
+		return
+	}
+	if s.failedUntil == nil {
+		s.failedUntil = make(map[string]time.Time)
+	}
+	s.failedUntil[ip] = time.Now().Add(10 * time.Minute)
+	if ip == s.cachedBestIP {
+		s.cachedBestIP = ""
+		s.cachedSpeed = 0
+		s.latencyMS = 0
+		s.cachedBestCategory = ""
+		for len(s.backups) > 0 {
+			next := s.backups[0]
+			s.backups = s.backups[1:]
+			if !time.Now().Before(s.failedUntil[next.ip]) {
+				s.useRouteLocked(next)
+				break
+			}
+		}
+		if s.cachedBestIP == "" {
+			s.retryAt = time.Now().Add(time.Minute)
+		}
+	}
+}
+
+// Request paths never start a test or wait for the background selector.
+func (s *IPSelector) GetBestIP(_ string) string {
+	return s.GetCachedBestIP()
+}
+
+func (s *IPSelector) clearRouteLocked() {
+	s.cachedBestIP, s.cachedBestCategory = "", ""
+	s.cachedSpeed, s.latencyMS = 0, 0
+	s.lastCheck = time.Time{}
+	s.refreshRestored = false
+	s.backups = nil
+}
+
+func (s *IPSelector) expireSelectionLocked() {
+	if !s.lastCheck.IsZero() && time.Since(s.lastCheck) >= routeLifetime {
+		s.clearRouteLocked()
+	}
 }
 
 func (s *IPSelector) GetCachedBestIP() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireSelectionLocked()
+	if s.disabled {
+		return ""
+	}
 	if s.fixedIP != "" {
 		return s.fixedIP
 	}
@@ -307,8 +389,44 @@ func (s *IPSelector) setIPOptionsForTest(options []IPOption) {
 }
 
 func (s *IPSelector) GetCachedBestIPOption() IPOption {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	return s.RouteStatus().Option
+}
+
+type IPRouteStatus struct {
+	Speed     float64  `json:"speed"`
+	LatencyMS int64    `json:"latency_ms"`
+	CheckedAt int64    `json:"checked_at"`
+	Selecting bool     `json:"selecting"`
+	State     string   `json:"state"`
+	Option    IPOption `json:"option"`
+}
+
+// RouteStatus only reads the local selection; opening settings never starts a probe.
+func (s *IPSelector) RouteStatus() IPRouteStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.routeStatusLocked()
+}
+
+func (s *IPSelector) routeStatusLocked() IPRouteStatus {
+	s.expireSelectionLocked()
+	switch {
+	case s.disabled:
+		return IPRouteStatus{State: "idle"}
+	case s.fixedIP != "":
+		return IPRouteStatus{State: "ready", Option: s.cachedOptionLocked()}
+	case s.cachedBestIP != "":
+		return IPRouteStatus{State: "ready", Option: s.cachedOptionLocked(), Speed: s.cachedSpeed, LatencyMS: s.latencyMS, CheckedAt: s.lastCheck.UnixMilli(), Selecting: s.selection != nil}
+	case s.selection != nil:
+		return IPRouteStatus{State: "selecting", Selecting: true}
+	case time.Now().Before(s.retryAt):
+		return IPRouteStatus{State: "fallback"}
+	default:
+		return IPRouteStatus{State: "idle"}
+	}
+}
+
+func (s *IPSelector) cachedOptionLocked() IPOption {
 	if s.fixedIP != "" {
 		return IPOption{IP: s.fixedIP, Category: s.categoryForIPLocked(s.fixedIP)}
 	}
@@ -396,7 +514,7 @@ func (s *IPSelector) setIPOptionsLocked(options []IPOption) {
 			s.ipCategories[option.IP] = option.Category
 		}
 	}
-	if s.cachedBestIP != "" {
+	if s.cachedBestIP != "" && s.cachedBestCategory == "" {
 		s.cachedBestCategory = s.categoryForIPLocked(s.cachedBestIP)
 	}
 }
@@ -422,306 +540,55 @@ func cloneIPOptions(options []IPOption) []IPOption {
 	return next
 }
 
-func (s *IPSelector) refreshBestIP(testUrl string) string {
-	s.mu.Lock()
-	// 如果已经在优选，直接返回空字符串或者等待（这里简化为返回，前端会轮询状态）
-	// 但是为了防止多个协程同时进入，我们需要检查 isSelecting
-	if s.isSelecting {
-		s.mu.Unlock()
-		// 简单的自旋等待，或者直接返回空让调用者重试
-		// 实际上 GetBestIP 的调用者通常会等待结果，所以这里我们应该等待
-		// 但为了避免复杂性，我们只让第一个进入的协程执行，其他协程等待 cachedBestIP 被赋值
-
-		// 轮询等待结果（最多等待30秒）
-		for i := 0; i < 60; i++ {
-			time.Sleep(500 * time.Millisecond)
-			s.mu.RLock()
-			if s.cachedBestIP != "" {
-				res := s.cachedBestIP
-				s.mu.RUnlock()
-				return res
-			}
-			if !s.isSelecting {
-				// 优选结束但没有结果？
-				s.mu.RUnlock()
-				return ""
-			}
-			s.mu.RUnlock()
-		}
-		return ""
-	}
-
-	// Double check cache
-	if s.cachedBestIP != "" {
-		s.mu.Unlock()
-		return s.cachedBestIP
-	}
-
-	s.isSelecting = true
-	s.mu.Unlock()
-
-	defer func() {
-		s.mu.Lock()
-		s.isSelecting = false
-		s.mu.Unlock()
-	}()
-
-	// Fetch remote IPs
-	candidateOptions, _ := s.getCurrentIPOptions(context.Background())
-	fmt.Printf("[IPSelector] Using %d candidate IPs\n", len(candidateOptions))
-
-	candidateIPs := ipOptionsToIPs(candidateOptions)
-	bestIP, speed := selectBestIP(candidateIPs, testUrl)
-
-	s.mu.Lock()
-	if bestIP != "" {
-		s.cachedBestIP = bestIP
-		s.cachedBestCategory = s.categoryForIPLocked(bestIP)
-		s.cachedSpeed = speed
-		s.lastCheck = time.Now()
-	}
-	result := s.cachedBestIP
-	s.mu.Unlock()
-
-	return result
+// RetestBestIP refreshes the current line's candidates and tests them even if
+// an automatic result is already cached.
+func (s *IPSelector) RetestBestIP(ctx context.Context, onStart func()) (IPOption, error) {
+	return s.RefreshRouteContext(ctx, true, onStart)
 }
 
-func selectBestIP(ips []string, testUrl string) (string, float64) {
-	totalStart := time.Now() // 记录总开始时间
-	type result struct {
-		ip      string
-		latency time.Duration
+// RefreshRouteContext is shared by startup, retries and explicit retests.
+// Only the caller that reserved the probe may announce it to the UI.
+func (s *IPSelector) RefreshRouteContext(ctx context.Context, force bool, onStart func()) (IPOption, error) {
+	s.mu.Lock()
+	if s.disabled || s.fixedIP != "" {
+		s.mu.Unlock()
+		return IPOption{}, errors.New("请开启自动优选 IP 后重试")
 	}
-
-	fmt.Printf("[IPSelector] Starting ping test for %d IPs...\n", len(ips))
-
-	// 1. TCP Ping Test
-	results := make(chan result, len(ips))
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	for _, ip := range ips {
-		go func(targetIP string) {
-			start := time.Now()
-			d := net.Dialer{Timeout: 1500 * time.Millisecond}
-			conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(targetIP, "80"))
-			if err == nil {
-				conn.Close()
-				latency := time.Since(start)
-				fmt.Printf("[IPSelector] Ping success: %s - %v\n", targetIP, latency)
-				select {
-				case results <- result{ip: targetIP, latency: latency}:
-				case <-ctx.Done():
-				}
-			}
-		}(ip)
+	if s.selection != nil {
+		s.mu.Unlock()
+		return IPOption{}, errors.New("正在优选最佳线路，请稍候")
 	}
-
-	var pingResults []result
-	for i := 0; i < len(ips); i++ {
-		select {
-		case res := <-results:
-			pingResults = append(pingResults, res)
-		case <-ctx.Done():
-			goto PING_DONE
-		}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return IPOption{}, err
 	}
-PING_DONE:
-
-	if len(pingResults) == 0 {
-		fmt.Println("[IPSelector] No reachable IP found via Ping")
-		return "", 0.0
+	// The legacy startup setter can run after the monitor already finished.
+	// Only a disk hit needs one background check while still fresh.
+	s.expireSelectionLocked()
+	if !force && !s.refreshRestored && (s.cachedBestIP != "" || time.Now().Before(s.retryAt)) {
+		option := s.cachedOptionLocked()
+		s.mu.Unlock()
+		return option, nil
 	}
-
-	// Sort by latency
-	sort.Slice(pingResults, func(i, j int) bool {
-		return pingResults[i].latency < pingResults[j].latency
-	})
-
-	fmt.Println("[IPSelector] --- All Ping Results (Sorted) ---")
-	for i, res := range pingResults {
-		fmt.Printf("  %d. %s: %v\n", i+1, res.ip, res.latency)
+	if force || s.ipOptionsError != nil {
+		s.invalidateIPOptionsLocked()
 	}
-	fmt.Println("[IPSelector] --------------------------------")
+	selection := s.beginSelectionLocked(ctx)
+	s.mu.Unlock()
 
-	// Take top 5 for speed test
-	topCount := 5
-	if len(pingResults) < topCount {
-		topCount = len(pingResults)
+	if onStart != nil {
+		onStart()
 	}
-	topCandidates := pingResults[:topCount]
-
-	fmt.Printf("[IPSelector] Top %d IPs by latency: %v\n", topCount, topCandidates)
-
-	// 2. Download Speed Test
-	type speedResult struct {
-		ip    string
-		speed float64 // MB/s
-		err   error
-	}
-
-	speedResults := make(chan speedResult, topCount)
-	// Increase timeout to 30s for 5MB test
-	speedCtx, speedCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer speedCancel()
-
-	fmt.Println("[IPSelector] Starting download speed test...")
-
-	// 使用用户指定的测试链接
-	testUrl = "https://cdn.steamusercontent.com/ugc/1852675168601248369/F20C8BCDE3535FB6415810D1B0A3BD7B404E4346/"
-
-	for _, candidate := range topCandidates {
-		go func(ip string) {
-			speed, err := testDownloadSpeed(speedCtx, ip, testUrl)
-			select {
-			case speedResults <- speedResult{ip: ip, speed: speed, err: err}:
-			case <-speedCtx.Done():
-			}
-		}(candidate.ip)
-	}
-
-	var bestIP string
-	var maxSpeed float64 = -1
-
-	// 等待所有结果返回，而不是一旦找到一个就认为结束（虽然逻辑是选最快，但这里是等待所有协程完成）
-	// 注意：之前的逻辑是遍历 topCount 次，每次接收一个结果。
-	// 问题在于：如果超时了，goto SPEED_DONE，这时候可能已经打印了一些日志。
-	// 但实际上，打印 Best IP selected 的逻辑是在循环结束后。
-	// 日志重复的原因可能是：
-	// 1. 多个协程并发调用了 GetBestIP -> 导致多个 refreshBestIP 同时运行 (已修复)
-	// 2. 这里的循环逻辑有问题？
-	// 从用户日志看：
-	// [IPSelector] Best IP selected: 23.59.72.42 (Speed: 5.04 MB/s)  <-- 这里出现一次
-	// [IPSelector] 203.69.138.225 - Speed: 1.11 MB/s                 <-- 之后又打印了一个测速结果
-	// [IPSelector] Best IP selected: 23.59.72.59 (Speed: 6.05 MB/s)  <-- 又选出了一个更好的？
-
-	// 仔细看代码：
-	// 循环接收结果，每次接收到结果都会更新 maxSpeed 和 bestIP。
-	// 但是！之前的代码没有提前退出循环，而是接收完所有结果后才打印 Best IP。
-	// 等等，用户日志显示 Best IP 打印了两次，说明 refreshBestIP 被执行了两次！
-	// 第一次 Best IP 打印后，居然还有测速日志，然后又一次 Best IP。
-	// 这绝对是并发进入了 refreshBestIP。
-
-	// 我们之前加的锁逻辑：
-	// s.mu.Lock(); if s.isSelecting { ... }
-	// 这段代码是我刚才加上去的。
-	// 在用户遇到问题的时候，这段代码还不在。
-	// 所以，刚才的修复（防止重入）应该已经解决了这个问题。
-
-	for i := 0; i < topCount; i++ {
-		select {
-		case res := <-speedResults:
-			if res.err != nil {
-				fmt.Printf("[IPSelector] Speed test failed for %s: %v\n", res.ip, res.err)
-				continue
-			}
-			fmt.Printf("[IPSelector] %s - Speed: %.2f MB/s\n", res.ip, res.speed)
-			if res.speed > maxSpeed {
-				maxSpeed = res.speed
-				bestIP = res.ip
-			}
-		case <-speedCtx.Done():
-			goto SPEED_DONE
-		}
-	}
-SPEED_DONE:
-
-	totalDuration := time.Since(totalStart)
-	if bestIP != "" {
-		fmt.Printf("[IPSelector] Best IP selected: %s (Speed: %.2f MB/s)\n", bestIP, maxSpeed)
-		fmt.Printf("[IPSelector] Total selection time: %v\n", totalDuration)
-		return bestIP, maxSpeed
-	}
-
-	// Fallback to lowest latency if speed test failed for all
-	fmt.Printf("[IPSelector] Speed test failed for all, falling back to lowest latency: %s\n", topCandidates[0].ip)
-	fmt.Printf("[IPSelector] Total selection time: %v\n", totalDuration)
-	return topCandidates[0].ip, 0.0
+	return s.executeSelection(selection)
 }
 
-func testDownloadSpeed(ctx context.Context, ip string, downloadUrl string) (float64, error) {
-	u, err := url.Parse(downloadUrl)
-	if err != nil {
-		return 0, err
+func (s *IPSelector) beginSelectionLocked(ctx context.Context) *ipSelection {
+	ctx, cancel := context.WithCancel(ctx)
+	selection := &ipSelection{
+		ctx: ctx, cancel: cancel, operator: s.operator,
 	}
-
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			// Force connection to specific IP
-			_, port, _ := net.SplitHostPort(addr)
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
-		},
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 5 * time.Second,
-		DisableKeepAlives:     true, // 禁用连接复用，确保每次都是新连接
-	}
-
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   20 * time.Second,
-	}
-
-	// === 预热阶段：下载64KB建立连接（不计入测速） ===
-	warmupReq, err := http.NewRequestWithContext(ctx, "GET", downloadUrl, nil)
-	if err != nil {
-		return 0, err
-	}
-	warmupReq.Header.Set("Range", "bytes=0-65535") // 64KB warmup
-	warmupReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	warmupReq.Header.Set("Host", u.Host)
-
-	warmupStart := time.Now()
-	warmupResp, err := client.Do(warmupReq)
-	if err != nil {
-		fmt.Printf("[IPSelector] Warmup failed for %s: %v\n", ip, err)
-		return 0, err
-	}
-	io.Copy(io.Discard, warmupResp.Body)
-	warmupResp.Body.Close()
-	warmupDuration := time.Since(warmupStart)
-	fmt.Printf("[IPSelector] Warmup for %s: 64KB in %v (connect+transfer)\n", ip, warmupDuration)
-
-	// === 正式测速：下载512KB（只计算传输时间） ===
-	testStart := time.Now()
-	testReq, err := http.NewRequestWithContext(ctx, "GET", downloadUrl, nil)
-	if err != nil {
-		return 0, err
-	}
-	testReq.Header.Set("Range", "bytes=65536-589823") // 512KB after warmup (65536 + 524288 - 1)
-	testReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	testReq.Header.Set("Host", u.Host)
-
-	testResp, err := client.Do(testReq)
-	if err != nil {
-		fmt.Printf("[IPSelector] Test request failed for %s: %v\n", ip, err)
-		return 0, err
-	}
-	defer testResp.Body.Close()
-
-	if testResp.StatusCode != http.StatusOK && testResp.StatusCode != http.StatusPartialContent {
-		return 0, fmt.Errorf("bad status: %d", testResp.StatusCode)
-	}
-
-	// Read body to measure throughput
-	written, err := io.Copy(io.Discard, testResp.Body)
-	if err != nil {
-		return 0, err
-	}
-
-	testDuration := time.Since(testStart)
-	if testDuration == 0 {
-		testDuration = 1 * time.Millisecond
-	}
-
-	speedMBps := float64(written) / 1024 / 1024 / testDuration.Seconds()
-	fmt.Printf("[IPSelector] Test result for %s: %d bytes in %v = %.2f MB/s (pure transfer speed)\n", ip, written, testDuration, speedMBps)
-
-	return speedMBps, nil
+	s.selection = selection
+	return selection
 }
 
 // CalculateThreadCount determines the number of parallel download workers.

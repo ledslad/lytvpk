@@ -3,9 +3,11 @@ package app
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestServerMapContentVerificationReplacesSameSizeAndRejectsWrongDownload(t *testing.T) {
@@ -31,19 +33,22 @@ func TestServerMapContentVerificationReplacesSameSizeAndRejectsWrongDownload(t *
 	}
 	manifest.Maps[0].SHA256 = ""
 	unavailable := buildSyncPlanWithVerification(defaultMapSyncServer, root, manifest, local, true, true)
-	if len(unavailable.Unresolved) != 1 || len(unavailable.Replacements) != 0 || len(unavailable.Missing) != 0 {
+	if len(unavailable.Installed) != 1 || unavailable.Installed[0].Verification != "unavailable" || len(unavailable.Replacements) != 0 || len(unavailable.Missing) != 0 {
 		t.Fatalf("missing digest should preserve old map: %+v", unavailable)
 	}
 	backup, _, err := quarantineSyncMaps(root, plan.Replacements)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := &DownloadTask{serverMap: &remote, Filename: filename, TotalSize: remote.Size, rootDir: root}
+	task := &DownloadTask{serverMap: &remote, Filename: filename, TotalSize: remote.Size, rootDir: root, syncCheck: newSyncCheck(defaultMapSyncServer, remote)}
 	if _, err := finalizeSyncDownload(task, filepath.Join(backup, filename)); err == nil {
 		t.Fatal("same-size VPK with wrong digest was accepted")
 	}
 	if _, err := finalizeSyncDownload(task, correct); err != nil {
 		t.Fatal(err)
+	}
+	if task.syncCheck.State != "verified" || task.syncCheck.Size != remote.Size || task.syncCheck.Modified == 0 {
+		t.Fatal("installed server download should reuse the verified digest", task.syncCheck)
 	}
 	local, err = scanSyncLocal(root)
 	if err != nil {
@@ -53,5 +58,94 @@ func TestServerMapContentVerificationReplacesSameSizeAndRejectsWrongDownload(t *
 	matched := buildSyncPlanWithVerification(defaultMapSyncServer, root, manifest, local, true, true)
 	if matched.Present != 1 || len(matched.Missing) != 0 {
 		t.Fatalf("new file not matched: %+v", matched)
+	}
+}
+
+func TestMapSyncSteamMissingAndSingleServerRepair(t *testing.T) {
+	root := t.TempDir()
+	var manifest serverSyncManifest
+	for i, body := range []string{"", "diff", "file", "old"} {
+		id := fmt.Sprint(123456780 + i)
+		manifest.Maps = append(manifest.Maps, ServerSyncMap{ID: id, WorkshopID: "123456780", Size: 4, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("file"))), DownloadURL: communityMapWebsite + "/d/" + id + ".vpk"})
+		if body != "" {
+			if err := os.WriteFile(filepath.Join(root, id+".vpk"), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	local, err := scanSyncLocal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := buildSyncPlanWithVerification(defaultMapSyncServer, root, manifest, local, false, true)
+	if len(plan.Missing) != 3 || plan.Missing[0].DownloadURL != "" || plan.Missing[0].WorkshopID != "123456780" || len(plan.Replacements) != 2 || plan.Present != 1 || plan.Installed[0].Verification != "verified" {
+		t.Fatalf("checking changed Steam selection or missed a mismatch: %+v", plan)
+	}
+	plan.Cleanup = []ServerSyncLocal{{Name: "old.vpk"}}
+	copy := plan
+	if err := copy.selectRepair("123456781"); err != nil {
+		t.Fatal(err)
+	}
+	if len(copy.Missing) != 1 || copy.Missing[0].DownloadURL == "" || copy.Missing[0].ID != "123456781" || len(copy.Replacements) != 1 || copy.Replacements[0].Name != "123456781.vpk" || len(copy.Cleanup) != 0 || len(plan.Missing) != 3 {
+		t.Fatal("repair escaped its row", copy)
+	}
+	for _, id := range []string{"123456780", "123456782", "other"} {
+		if plan.selectRepair(id) == nil {
+			t.Fatalf("allowed repair of %s", id)
+		}
+	}
+	plan.AllowlistEnabled = true
+	if plan.selectRepair("123456781") == nil {
+		t.Fatal("allowed repair despite allowlist")
+	}
+	if _, err := (&App{}).RepairServerMap(plan.ID, "123456781", false); err == nil {
+		t.Fatal("repair without confirmation")
+	}
+}
+
+func TestMapSyncChecksAvailableWithoutDownloadAndFailClosedOnOutage(t *testing.T) {
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
+	client := &http.Client{Transport: workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return workshopJSONResponse(r, fmt.Sprintf(`{"files":[{"name":"map.vpk","size":4,"sha256":"%s"}]}`, sum)), nil
+	})}
+	manifest := serverSyncManifest{Maps: []ServerSyncMap{{ID: "map", Size: 4}}}
+	if err := attachServerMapChecksums(client, &manifest); err != nil || manifest.Maps[0].SHA256 != sum {
+		t.Fatal("no comparison without a link", err)
+	}
+	manifest.Maps[0].DownloadURL = communityMapWebsite + "/d/map.vpk"
+	client.Transport = workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) { return nil, fmt.Errorf("offline") })
+	if err := attachServerMapChecksums(client, &manifest); err == nil || manifest.Maps[0].SHA256 != "" || manifest.Maps[0].DownloadURL != "" {
+		t.Fatal("unsafe replacement source after failed check")
+	}
+}
+
+func TestMapSyncCachedVerificationRescansChangedFiles(t *testing.T) {
+	isolatePersistentDownloadTasks(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "123456789.vpk")
+	if err := os.WriteFile(file, []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := ServerSyncMap{ID: "123456789", WorkshopID: "123456789", Size: 4, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("file"))), DownloadURL: communityMapWebsite + "/d/123456789.vpk"}
+	a := &App{rootDir: root, mapSyncCache: syncManifestCache{root: root, server: defaultMapSyncServer, verify: true, digests: syncFileDigests{}, created: time.Now(), manifest: serverSyncManifest{Maps: []ServerSyncMap{m}}}}
+	first, err := a.CheckServerMapSync(false, true)
+	if err != nil || len(first.Installed) != 1 || first.Installed[0].Verification != "verified" {
+		t.Fatal(first, err)
+	}
+	if err := os.WriteFile(file, []byte("diff"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, time.Now(), time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	next, err := a.CheckServerMapSync(false, true)
+	if err != nil || len(next.Replacements) != 1 || next.ID == first.ID {
+		t.Fatal("stale hash after local edit", next, err)
+	}
+	if _, err := a.RepairServerMap(first.ID, m.ID, true); err == nil {
+		t.Fatal("stale approval accepted")
 	}
 }

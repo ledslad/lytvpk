@@ -43,9 +43,10 @@ type ProgressInfo struct {
 
 // ErrorInfo 错误信息
 type ErrorInfo struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	File    string `json:"file"`
+	Type          string `json:"type"`
+	Message       string `json:"message"`
+	File          string `json:"file"`
+	ArchiveFormat string `json:"archiveFormat,omitempty"`
 }
 
 // VPKFileCache 缓存的VPK文件信息
@@ -58,6 +59,7 @@ type VPKFileCache struct {
 	MetaSize       int64
 	MetaWorkshopID string // 原始 meta 身份；与文件名/URL 后备身份分开缓存
 	CachedAt       time.Time
+	mcpIdentity    string
 }
 
 // App struct
@@ -70,6 +72,7 @@ type App struct {
 	downloadPersistMu      sync.Mutex
 	downloadPersistTimer   *time.Timer
 	downloadExitMu         sync.Mutex
+	downloadQueue          downloadQueue // protected by mu
 	downloadExitRequested  bool
 	exitMu                 sync.Mutex
 	exitInProgress         bool
@@ -89,6 +92,11 @@ type App struct {
 	workshopHistoryMu      sync.Mutex
 	snapshotMu             sync.Mutex
 	pendingRestorePlan     *snapshotPendingRestorePlan
+	mcpMu                  sync.Mutex
+	mcpRuntime             *mcpRuntime
+	mcpDownloadPlans       workshopMCPReferences[*workshopMCPDownloadPlan]
+	mcpError               string
+	mcpShuttingDown        bool
 
 	// 配置项
 	modRotationConfig              RotationConfig
@@ -98,6 +106,7 @@ type App struct {
 	apiLine                        network.APILine
 	apiGeneration                  uint64
 	workshopFixedIP                string
+	workshopIPOperator             string
 	workshopMetaEnabled            bool
 	workshopUpdateCheckEnabled     bool
 	workshopBrowserTarget          string
@@ -133,43 +142,54 @@ type App struct {
 	mapSyncProtectionDetails       map[string]ServerMapSyncProtectionDetails
 	mapSyncMu                      sync.Mutex
 	mapSyncPlan                    *serverMapSyncPlan
+	mapSyncCache                   syncManifestCache
+	mapSyncGeneration              uint64
+	syncChecks                     syncCheckQueue
+	mcpSettings                    MCPSettings
+	mcpTokenDigest                 string
 }
 
 // ConfigFile 定义配置文件结构
 type ConfigFile struct {
-	APILine                        string             `json:"apiLine"`
-	WorkshopDNS                    *WorkshopDNSConfig `json:"workshopDNS,omitempty"`
-	ModRotationConfig              RotationConfig     `json:"modRotationConfig"`
-	WorkshopPreferredIP            *bool              `json:"workshopPreferredIP,omitempty"`
-	WorkshopFixedIP                *string            `json:"workshopFixedIP,omitempty"`
-	WorkshopMetaEnabled            *bool              `json:"workshopMetaEnabled,omitempty"`
-	WorkshopUpdateCheckEnabled     *bool              `json:"workshopUpdateCheckEnabled,omitempty"`
-	WorkshopBrowserTarget          *string            `json:"workshopBrowserTarget,omitempty"`
-	WorkshopTranslateProvider      *string            `json:"workshopTranslateProvider,omitempty"`
-	WorkshopTranslateCustomBaseURL string             `json:"workshopTranslateCustomBaseURL,omitempty"`
-	WorkshopTranslateCustomAPIKey  string             `json:"workshopTranslateCustomAPIKey,omitempty"`
-	WorkshopTranslateCustomModelId string             `json:"workshopTranslateCustomModelId,omitempty"`
-	DefaultDirectory               string             `json:"defaultDirectory"`
-	SavedDirectories               []SavedDirectory   `json:"savedDirectories"`
-	LastActiveDirectory            string             `json:"lastActiveDirectory"`
-	DisplayMode                    string             `json:"displayMode"`
-	ServerDisplayMode              string             `json:"serverDisplayMode"`
-	SortType                       string             `json:"sortType"`
-	SortOrder                      string             `json:"sortOrder"`
-	FilterLayoutMode               string             `json:"filterLayoutMode"`
-	BoxSelectionEnabled            *bool              `json:"boxSelectionEnabled,omitempty"`
-	CtrlClickSelectionEnabled      *bool              `json:"ctrlClickSelectionEnabled,omitempty"`
-	Theme                          string             `json:"theme"`
-	IgnoredVersion                 string             `json:"ignoredVersion"`
-	AppUpdateCheckDisabled         bool               `json:"appUpdateCheckDisabled,omitempty"`
-	LastUpdateCheckTime            string             `json:"lastUpdateCheckTime"`
-	WindowState                    *WindowState       `json:"windowState,omitempty"`
-	SnapshotDirectory              string             `json:"snapshotDirectory,omitempty"`
-	// v2: localStorage migrated; v3: workshop DNS; v4: sorting; v5: API line; v6: server view; v7: app update preference.
-	MapSyncServer            string                                    `json:"mapSyncServer"`
-	MapSyncProtectedFiles    []string                                  `json:"mapSyncProtectedFiles,omitempty"`
-	MapSyncProtectionDetails map[string]ServerMapSyncProtectionDetails `json:"mapSyncProtectionDetails,omitempty"`
-	MigrationVersion         int                                       `json:"migrationVersion"`
+	APILine                        string                                    `json:"apiLine"`
+	WorkshopDNS                    *WorkshopDNSConfig                        `json:"workshopDNS,omitempty"`
+	ModRotationConfig              RotationConfig                            `json:"modRotationConfig"`
+	WorkshopPreferredIP            *bool                                     `json:"workshopPreferredIP,omitempty"`
+	WorkshopFixedIP                *string                                   `json:"workshopFixedIP,omitempty"`
+	WorkshopIPOperator             string                                    `json:"workshopIPOperator,omitempty"`
+	WorkshopMetaEnabled            *bool                                     `json:"workshopMetaEnabled,omitempty"`
+	WorkshopUpdateCheckEnabled     *bool                                     `json:"workshopUpdateCheckEnabled,omitempty"`
+	WorkshopBrowserTarget          *string                                   `json:"workshopBrowserTarget,omitempty"`
+	WorkshopTranslateProvider      *string                                   `json:"workshopTranslateProvider,omitempty"`
+	WorkshopTranslateCustomBaseURL string                                    `json:"workshopTranslateCustomBaseURL,omitempty"`
+	WorkshopTranslateCustomAPIKey  string                                    `json:"workshopTranslateCustomAPIKey,omitempty"`
+	WorkshopTranslateCustomModelId string                                    `json:"workshopTranslateCustomModelId,omitempty"`
+	DefaultDirectory               string                                    `json:"defaultDirectory"`
+	SavedDirectories               []SavedDirectory                          `json:"savedDirectories"`
+	LastActiveDirectory            string                                    `json:"lastActiveDirectory"`
+	DisplayMode                    string                                    `json:"displayMode"`
+	ServerDisplayMode              string                                    `json:"serverDisplayMode"`
+	SortType                       string                                    `json:"sortType"`
+	SortOrder                      string                                    `json:"sortOrder"`
+	FilterLayoutMode               string                                    `json:"filterLayoutMode"`
+	BoxSelectionEnabled            *bool                                     `json:"boxSelectionEnabled,omitempty"`
+	CtrlClickSelectionEnabled      *bool                                     `json:"ctrlClickSelectionEnabled,omitempty"`
+	Theme                          string                                    `json:"theme"`
+	IgnoredVersion                 string                                    `json:"ignoredVersion"`
+	AppUpdateCheckDisabled         bool                                      `json:"appUpdateCheckDisabled,omitempty"`
+	LastUpdateCheckTime            string                                    `json:"lastUpdateCheckTime"`
+	WindowState                    *WindowState                              `json:"windowState,omitempty"`
+	SnapshotDirectory              string                                    `json:"snapshotDirectory,omitempty"`
+	MapSyncServer                  string                                    `json:"mapSyncServer"`
+	MaxConcurrentDownloads         int                                       `json:"maxConcurrentDownloads"`
+	MapSyncProtectedFiles          []string                                  `json:"mapSyncProtectedFiles,omitempty"`
+	MapSyncProtectionDetails       map[string]ServerMapSyncProtectionDetails `json:"mapSyncProtectionDetails,omitempty"`
+	MCPSettings                    MCPSettings                               `json:"mcpSettings,omitempty"`
+	MCPTokenDigest                 string                                    `json:"mcpTokenDigest,omitempty"`
+	// v2: localStorage migrated; v3: workshop DNS; v4: sorting; v5: API line.
+	// v6: server view; fork v7: app updates; fork v8: concurrent file limit.
+	// v12 merges upstream v7–11 (IP operator, MCP settings, port and permissions).
+	MigrationVersion int `json:"migrationVersion"`
 }
 
 // WindowState 记录上次退出时的窗口尺寸与最大化状态，尺寸为 Wails 逻辑像素（96 DPI 基准）

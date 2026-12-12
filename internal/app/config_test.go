@@ -33,6 +33,29 @@ func newConfigTestApp(t *testing.T) *App {
 	}
 }
 
+func TestForkV8UpgradeKeepsSyncAndDoesNotGrantMCPPermissions(t *testing.T) {
+	app := newConfigTestApp(t)
+	old := `{"migrationVersion":8,"maxConcurrentDownloads":0,"mapSyncServer":"gd.fastbot.top","mapSyncProtectedFiles":["mine.vpk"],"appUpdateCheckDisabled":true}`
+	if err := os.WriteFile(app.configPath, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.loadConfig()
+	var saved ConfigFile
+	data, err := os.ReadFile(app.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.MigrationVersion != configMigrationVersion || saved.MaxConcurrentDownloads != 0 || saved.MapSyncServer != "gd.fastbot.top" || len(saved.MapSyncProtectedFiles) != 1 || saved.MapSyncProtectedFiles[0] != "mine.vpk" || !saved.AppUpdateCheckDisabled {
+		t.Fatal("fork preferences were lost during migration")
+	}
+	if saved.MCPSettings != (MCPSettings{}).normalized() || saved.MCPTokenDigest != "" {
+		t.Fatal("migration granted MCP access")
+	}
+}
+
 func TestConfigDefaultsWithoutFile(t *testing.T) {
 	app := newConfigTestApp(t)
 	app.loadConfig()

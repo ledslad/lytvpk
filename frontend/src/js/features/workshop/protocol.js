@@ -19,8 +19,8 @@ document.addEventListener("app:page-change", (event) => {
 
 export async function handleProtocolParse(workshopId) {
   cancelPendingWorkshopOpen();
-  workshopDeps.showNotification(`正在解析工坊ID: ${workshopId}`, "info");
-  return workshopDeps.openWorkshopParse(workshopId);
+  workshopDeps.showNotification("已填入工坊 ID，请点击「解析」。", "info");
+  return workshopDeps.openWorkshopParse(workshopId, { autoParse: false });
 }
 
 export async function handleProtocolDownload(workshopId) {
@@ -45,18 +45,6 @@ export async function handleProtocolWorkshop(workshopId) {
   openBrowser();
 
   try {
-    let isSelecting = false;
-    try {
-      isSelecting = await workshopDeps.IsSelectingIP();
-    } catch {
-      // This optional readiness check must not become a second error surface.
-      // The detail view owns the real request and its safe error feedback.
-    }
-    if (!isCurrentOpen()) return;
-    if (isSelecting) {
-      workshopDeps.showNotification("正在等待IP优选完成...", "info");
-      await waitForIPSelection(controller.signal);
-    }
     if (!isCurrentOpen()) return;
     await waitForLayout(controller.signal);
     if (!isCurrentOpen()) return;
@@ -67,31 +55,6 @@ export async function handleProtocolWorkshop(workshopId) {
   }
 }
 
-function waitForIPSelection(signal) {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    let finished = false;
-    let unsubscribe;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timeout);
-      signal.removeEventListener("abort", finish);
-      try { unsubscribe?.(); } catch { /* Optional event cleanup must not block opening or cancellation. */ }
-      resolve();
-    };
-    const timeout = setTimeout(finish, 30000);
-    signal.addEventListener("abort", finish, { once: true });
-    try {
-      const cleanup = workshopDeps.EventsOn("ip_selection_end", finish);
-      if (typeof cleanup === "function") unsubscribe = cleanup;
-      // An event source may complete synchronously while registering.
-      if (finished) unsubscribe?.();
-    } catch {
-      finish();
-    }
-  });
-}
 
 function waitForLayout(signal) {
   return new Promise((resolve) => {

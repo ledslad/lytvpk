@@ -25,13 +25,11 @@ import { createWorkshopVirtualGrid } from "./virtual-grid.js";
 
 let browserOpenedFromWorkshopModal = false;
 let listRequestSequence = 0;
-let ipSelectionTimer;
 let searchDebounceTimer;
 let virtualGrid;
 
 subscribeAPILineChange(() => {
   listRequestSequence++;
-  clearInterval(ipSelectionTimer);
   clearTimeout(searchDebounceTimer);
   browserState.loading = false;
   resetWorkshopPaging();
@@ -185,67 +183,10 @@ export async function loadWorkshopList() {
   const page = browserState.page;
   const sequence = ++listRequestSequence;
   const isCurrentRequest = () => isCurrentAPILine(line) && sequence === listRequestSequence;
-  clearInterval(ipSelectionTimer);
   browserState.loading = true;
   const loadingEl = document.getElementById("browser-loading");
   if (loadingEl) loadingEl.dataset.loadingMode = page > 1 ? "more" : "initial";
 
-  let isSelecting;
-  try {
-    isSelecting = await workshopDeps.IsSelectingIP();
-  } catch (error) {
-    if (isCurrentRequest()) {
-      browserState.loading = false;
-      renderWorkshopListRequestError(error, {
-        page, line, isCurrentRequest,
-        fallback: "无法读取网络优选状态，请点击“重新查询”再试。",
-      });
-    }
-    return;
-  }
-  if (!isCurrentRequest()) return;
-  if (isSelecting) {
-    const loadMoreBtn = document.getElementById("browser-load-more");
-
-    browserState.loadFailed = false;
-    if (loadMoreBtn) updateWorkshopLoadMoreButton();
-    if (page === 1) virtualGrid.clear();
-
-    if (loadingEl) {
-      loadingEl.classList.remove("hidden");
-      loadingEl.innerHTML = renderWorkshopLoading(
-        "正在优选最佳网络线路...",
-        "优选完成后将自动加载创意工坊列表"
-      );
-    }
-
-    clearInterval(ipSelectionTimer);
-    ipSelectionTimer = setInterval(async () => {
-      if (!isCurrentRequest()) return;
-      let stillSelecting;
-      try {
-        stillSelecting = await workshopDeps.IsSelectingIP();
-      } catch (error) {
-        if (isCurrentRequest()) {
-          clearInterval(ipSelectionTimer);
-          browserState.loading = false;
-          renderWorkshopListRequestError(error, {
-            page, line, isCurrentRequest,
-            fallback: "无法读取网络优选状态，请点击“重新查询”再试。",
-          });
-        }
-        return;
-      }
-      if (!isCurrentRequest()) return;
-      if (!stillSelecting) {
-        clearInterval(ipSelectionTimer);
-        browserState.loading = false;
-        loadWorkshopList();
-      }
-    }, 1000);
-
-    return;
-  }
 
   const detailView = document.getElementById("browser-detail-view");
   if (detailView) {

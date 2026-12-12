@@ -13,6 +13,7 @@ let OpenSnapshotDirectory;
 let renderSettingsPage;
 let GetWorkshopIPSettings;
 let SetWorkshopIPSettings;
+let ReselectWorkshopIP;
 let GetWorkshopDNSConfig;
 let SetWorkshopDNSConfig;
 let GetAPILine;
@@ -26,9 +27,12 @@ let GetWorkshopTranslateProvider;
 let GetWorkshopTranslateCustomBaseURL;
 let GetWorkshopTranslateCustomModelId;
 let HasWorkshopTranslateCustomAPIKey;
+let GetWorkshopIPStatus;
 let IsSelectingIP;
-let GetCurrentBestIP;
 let GetCurrentBestIPOption;
+let GetCurrentBestIP;
+let RefreshWorkshopIP;
+let SetMaxConcurrentDownloads;
 let SetWorkshopMetaEnabled;
 let SetWorkshopUpdateCheckEnabled;
 let SetWorkshopBrowserTarget;
@@ -45,7 +49,9 @@ let pendingSettingsRender = null;
 export function configureSettings(deps) {
   ({ GetAPILine, SetAPILine, GetAPILineStatus } = deps);
   ({ GetWorkshopDNSConfig, SetWorkshopDNSConfig } = deps);
-  ({ appState, getConfig, saveConfig, renderFileList, renderTagFilters, refreshFilesKeepFilter, showNotification, showError, SelectDirectory, GetSnapshotDirectory, SetSnapshotDirectory, OpenSnapshotDirectory, renderSettingsPage, GetWorkshopIPSettings, SetWorkshopIPSettings, GetWorkshopIPOptions, GetWorkshopMetaEnabled, GetWorkshopUpdateCheckEnabled, GetWorkshopBrowserTarget, GetWorkshopTranslateProvider, GetWorkshopTranslateCustomBaseURL, GetWorkshopTranslateCustomModelId, HasWorkshopTranslateCustomAPIKey, IsSelectingIP, GetCurrentBestIP, GetCurrentBestIPOption, SetWorkshopMetaEnabled, SetWorkshopUpdateCheckEnabled, SetWorkshopBrowserTarget, SetWorkshopTranslateProvider, SetWorkshopTranslateCustomBaseURL, SetWorkshopTranslateCustomModelId, SetWorkshopTranslateCustomAPIKey, CheckModUpdates, EventsOn, switchAppPage } = deps);
+  ({ GetWorkshopIPStatus, RefreshWorkshopIP, ReselectWorkshopIP, SetMaxConcurrentDownloads } = deps);
+  ({ IsSelectingIP, GetCurrentBestIPOption, GetCurrentBestIP } = deps);
+  ({ appState, getConfig, saveConfig, renderFileList, renderTagFilters, refreshFilesKeepFilter, showNotification, showError, SelectDirectory, GetSnapshotDirectory, SetSnapshotDirectory, OpenSnapshotDirectory, renderSettingsPage, GetWorkshopIPSettings, SetWorkshopIPSettings, GetWorkshopIPOptions, GetWorkshopMetaEnabled, GetWorkshopUpdateCheckEnabled, GetWorkshopBrowserTarget, GetWorkshopTranslateProvider, GetWorkshopTranslateCustomBaseURL, GetWorkshopTranslateCustomModelId, HasWorkshopTranslateCustomAPIKey, SetWorkshopMetaEnabled, SetWorkshopUpdateCheckEnabled, SetWorkshopBrowserTarget, SetWorkshopTranslateProvider, SetWorkshopTranslateCustomBaseURL, SetWorkshopTranslateCustomModelId, SetWorkshopTranslateCustomAPIKey, CheckModUpdates, EventsOn, switchAppPage } = deps);
 }
 
 export async function showGlobalSettings() {
@@ -91,6 +97,7 @@ async function renderCurrentSettingsPage(isCurrentRender) {
       OpenSnapshotDirectory,
       GetWorkshopIPSettings,
       SetWorkshopIPSettings,
+      ReselectWorkshopIP,
       GetWorkshopDNSConfig,
       SetWorkshopDNSConfig,
       GetAPILine,
@@ -104,9 +111,12 @@ async function renderCurrentSettingsPage(isCurrentRender) {
       GetWorkshopTranslateCustomBaseURL,
       GetWorkshopTranslateCustomModelId,
       HasWorkshopTranslateCustomAPIKey,
+      GetWorkshopIPStatus,
       IsSelectingIP,
-      GetCurrentBestIP,
       GetCurrentBestIPOption,
+      GetCurrentBestIP,
+      RefreshWorkshopIP,
+      SetMaxConcurrentDownloads,
       SetWorkshopMetaEnabled,
       SetWorkshopUpdateCheckEnabled,
       SetWorkshopBrowserTarget,

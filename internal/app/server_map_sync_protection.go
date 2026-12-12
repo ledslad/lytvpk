@@ -173,6 +173,6 @@ func (a *App) SetServerMapSyncProtectionRule(input string, protected bool, detai
 	}
 	a.mapSyncProtectedFiles = config.MapSyncProtectedFiles
 	a.mapSyncProtectionDetails = config.MapSyncProtectionDetails
-	a.mapSyncPlan = nil
+	a.resetMapSync()
 	return append([]string{}, a.mapSyncProtectedFiles...), nil
 }

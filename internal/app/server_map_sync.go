@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -62,21 +64,45 @@ type ServerSyncLocal struct {
 	WorkshopID string `json:"workshop_id"`
 }
 type ServerMapSyncPreview struct {
-	ServerDownloadOnly   bool              `json:"server_download_only"`
-	RequiresConfirmation bool              `json:"requires_confirmation"`
-	VerifyMapContents    bool              `json:"verify_map_contents"`
-	AllowlistEnabled     bool              `json:"allowlist_enabled"`
-	ID                   string            `json:"id"`
-	Server               string            `json:"server"`
-	Directory            string            `json:"directory"`
-	Missing              []ServerSyncMap   `json:"missing"`
-	Unresolved           []ServerSyncMap   `json:"unresolved"`
-	ProtectedCleanup     []ServerSyncMap   `json:"protected_cleanup"`
-	Cleanup              []ServerSyncLocal `json:"cleanup"`
-	Replacements         []ServerSyncLocal `json:"replacements"`
-	Present              int               `json:"present"`
-	Bytes                int64             `json:"bytes"`
+	Installed            []SyncInstalledMap `json:"installed"`
+	InProgress           []SyncMapTransfer  `json:"in_progress"`
+	FailedIDs            []string           `json:"failed_ids"`
+	BusyDownloads        bool               `json:"busy_downloads"`
+	ServerDownloadOnly   bool               `json:"server_download_only"`
+	RequiresConfirmation bool               `json:"requires_confirmation"`
+	VerifyMapContents    bool               `json:"verify_map_contents"`
+	AllowlistEnabled     bool               `json:"allowlist_enabled"`
+	ID                   string             `json:"id"`
+	Server               string             `json:"server"`
+	Directory            string             `json:"directory"`
+	Missing              []ServerSyncMap    `json:"missing"`
+	Unresolved           []ServerSyncMap    `json:"unresolved"`
+	ProtectedCleanup     []ServerSyncMap    `json:"protected_cleanup"`
+	Cleanup              []ServerSyncLocal  `json:"cleanup"`
+	Replacements         []ServerSyncLocal  `json:"replacements"`
+	Present              int                `json:"present"`
+	Bytes                int64              `json:"bytes"`
 }
+
+// Return the actual local basename, including files renamed after installation.
+type SyncInstalledMap struct {
+	Verification string `json:"verification,omitempty"`
+	modified     int64
+	remoteSize   int64
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Filename     string `json:"filename"`
+	Size         int64  `json:"size"`
+}
+
+func (p *serverMapSyncPlan) recordInstalled(remote ServerSyncMap, file ServerSyncLocal) {
+	p.Installed = append(p.Installed, SyncInstalledMap{
+		ID: remote.ID, Title: defaultString(strings.TrimSpace(remote.Title), file.Title),
+		Filename: file.Name, Size: file.Size, modified: file.Modified, remoteSize: remote.Size,
+	})
+	p.Present = len(p.Installed)
+}
+
 type serverMapSyncPlan struct {
 	ServerMapSyncPreview
 	Snapshot       string
@@ -291,6 +317,10 @@ func buildSyncPlanWithVerification(server, root string, manifest serverSyncManif
 }
 
 func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifest, local []ServerSyncLocal, serverDownloadOnly, verifyMapContents bool, protected []string) serverMapSyncPlan {
+	return buildSyncPlanWithDigests(server, root, manifest, local, serverDownloadOnly, verifyMapContents, protected, nil)
+}
+
+func buildSyncPlanWithDigests(server, root string, manifest serverSyncManifest, local []ServerSyncLocal, serverDownloadOnly, verifyMapContents bool, protected []string, digests syncFileDigests) serverMapSyncPlan {
 	plan := serverMapSyncPlan{ServerMapSyncPreview: ServerMapSyncPreview{Server: server, Directory: root, ServerDownloadOnly: serverDownloadOnly, VerifyMapContents: verifyMapContents, Missing: []ServerSyncMap{}, Unresolved: []ServerSyncMap{}, Cleanup: []ServerSyncLocal{}, Replacements: []ServerSyncLocal{}}, Snapshot: manifest.SnapshotID, Created: time.Now()}
 	plan.AllowlistEnabled = manifest.AllowlistEnabled
 	if verifyMapContents {
@@ -298,34 +328,46 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 	}
 	serverProtectedLocal := protectedSyncFilenames(local, manifest.ProtectionRules)
 	protectedLocal := protectedSyncFilenames(local, protected)
+	parents := make(map[string]int)
+	for _, m := range manifest.Maps {
+		if protocol.IsValidWorkshopID(m.WorkshopID) {
+			parents[m.WorkshopID]++
+		}
+	}
 	for _, remote := range manifest.Maps {
 		serverFilename := remote.ID + ".vpk"
+		parent := remote.WorkshopID
+		shared := parents[parent] > 1
+		if shared && protocol.IsValidWorkshopID(remote.ID) && !serverDownloadOnly {
+			remote.WorkshopID = remote.ID
+		}
+		// A verified server copy is a repair source, not a change of preference for missing maps.
+		repair := remote
+		if verifyMapContents && !serverDownloadOnly && protocol.IsValidWorkshopID(remote.WorkshopID) {
+			remote.DownloadURL, remote.SHA256, remote.SourceProblem = "", "", ""
+		}
 		target := serverFilename
 		if remote.DownloadURL == "" && protocol.IsValidWorkshopID(remote.WorkshopID) && !serverDownloadOnly {
 			target = remote.WorkshopID + ".vpk"
 		}
-		if syncTargetProtected(manifest.ProtectionRules, serverProtectedLocal, target, serverFilename, remote.WorkshopID) {
+		if syncTargetProtected(manifest.ProtectionRules, serverProtectedLocal, target, serverFilename, remote.WorkshopID) || shared && syncFileProtected(manifest.ProtectionRules, serverFilename, parent) {
 			remote.SourceProblem = "服务器同步保护名单已跳过此文件"
 			plan.Unresolved = append(plan.Unresolved, remote)
 			continue
 		}
-		if syncTargetProtected(protected, protectedLocal, target, serverFilename, remote.WorkshopID) {
+		if syncTargetProtected(protected, protectedLocal, target, serverFilename, remote.WorkshopID) || shared && syncFileProtected(protected, serverFilename, parent) {
 			remote.SourceProblem = "本机保护白名单已跳过此文件"
 			plan.Unresolved = append(plan.Unresolved, remote)
 			continue
 		}
-		if verifyMapContents {
-			plan.addVerifiedMap(remote, local)
-			continue
-		}
-		present := false
+		var present *ServerSyncLocal
 		manual := !protocol.IsValidWorkshopID(remote.WorkshopID)
 		var outdated *ServerSyncLocal
 		conflict := false
 		workshopID := remote.WorkshopID
 		// On the server, each numeric VPK name identifies a separate file,
 		// even if several parts share the parent campaign's Workshop ID.
-		if serverDownloadOnly {
+		if serverDownloadOnly || shared {
 			workshopID = ""
 			if !manual && protocol.IsValidWorkshopID(remote.ID) {
 				workshopID = remote.ID
@@ -338,13 +380,15 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 					continue
 				}
 				// Only maps without a Workshop ID use the server's byte size.
-				if manual && (remote.Size <= 0 || file.Size != remote.Size) {
+				if manual && !verifyMapContents && (remote.Size <= 0 || file.Size != remote.Size) {
 					copy := file
 					outdated = &copy
 					continue
 				}
-				present = true
-				break
+				present = &file
+				if strings.EqualFold(file.Name, serverFilename) {
+					break
+				}
 			}
 		}
 		if conflict {
@@ -352,8 +396,17 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 			plan.Unresolved = append(plan.Unresolved, remote)
 			continue
 		}
-		if present {
-			plan.Present++
+		if present != nil {
+			if verifyMapContents {
+				plan.addVerifiedMap(repair, *present, digests)
+			} else {
+				plan.recordInstalled(remote, *present)
+			}
+			continue
+		}
+		if shared && workshopID == "" && !serverDownloadOnly && remote.DownloadURL == "" {
+			remote.SourceProblem = "分卷共用主图工坊 ID，请从服务器下载或手动核对"
+			plan.Unresolved = append(plan.Unresolved, remote)
 			continue
 		}
 		if plan.AllowlistEnabled && outdated != nil {
@@ -414,6 +467,21 @@ func buildSyncPlanWithProtection(server, root string, manifest serverSyncManifes
 }
 
 func (a *App) makeSyncPlan(serverDownloadOnly, verifyMapContents bool) (serverMapSyncPlan, error) {
+	a.mapSyncCache = syncManifestCache{}
+	return a.planFromManifest(serverDownloadOnly, verifyMapContents, &a.mapSyncCache)
+}
+
+type syncManifestCache struct {
+	server, root string
+	serverOnly   bool
+	verify       bool
+	digests      syncFileDigests
+	created      time.Time
+	manifest     serverSyncManifest
+}
+
+// Only passive checks reuse the server snapshot. Approval always re-fetches it.
+func (a *App) planFromManifest(serverDownloadOnly, verifyMapContents bool, cache *syncManifestCache) (serverMapSyncPlan, error) {
 	a.mu.RLock()
 	root, source := a.rootDir, a.mapSyncServer
 	a.mu.RUnlock()
@@ -432,20 +500,28 @@ func (a *App) makeSyncPlan(serverDownloadOnly, verifyMapContents bool) (serverMa
 	if err != nil {
 		return serverMapSyncPlan{}, err
 	}
-	if verifyMapContents && server != defaultMapSyncServer {
-		return serverMapSyncPlan{}, errors.New("地图内容校验当前支持成都服，请将同步来源设为 " + defaultMapSyncServer)
-	}
-	manifest, err := fetchSyncManifest(&http.Client{Timeout: 90 * time.Second}, "https://"+server)
-	if err != nil {
-		return serverMapSyncPlan{}, err
-	}
-	serverDownloadOnly = serverDownloadOnly || verifyMapContents
-	client := &http.Client{Timeout: 90 * time.Second}
-	attachServerMapDownloads(client, server, &manifest, serverDownloadOnly)
-	if verifyMapContents {
-		if err := attachServerMapChecksums(client, &manifest); err != nil {
+	verifyMapContents = verifyMapContents && server == defaultMapSyncServer
+	var manifest serverSyncManifest
+	reuse := cache.verify == verifyMapContents && cache.server == server && cache.root == root && cache.serverOnly == serverDownloadOnly && time.Since(cache.created) < 5*time.Minute
+	if reuse {
+		manifest = cache.manifest
+		cache.digests = maps.Clone(cache.digests)
+	} else {
+		client := &http.Client{Timeout: 90 * time.Second}
+		manifest, err = fetchSyncManifest(client, "https://"+server)
+		if err != nil {
 			return serverMapSyncPlan{}, err
 		}
+		attachServerMapDownloads(client, server, &manifest, serverDownloadOnly || verifyMapContents)
+		*cache = syncManifestCache{server: server, root: root, serverOnly: serverDownloadOnly, verify: verifyMapContents, created: time.Now()}
+		if verifyMapContents {
+			cache.digests = make(syncFileDigests)
+			if err := attachServerMapChecksums(client, &manifest); err != nil {
+				log.Printf("地图暂无法校验: %v", err)
+				cache.created = time.Time{}
+			}
+		}
+		cache.manifest = manifest
 	}
 	local, err := scanSyncLocal(root)
 	if err != nil {
@@ -453,7 +529,21 @@ func (a *App) makeSyncPlan(serverDownloadOnly, verifyMapContents bool) (serverMa
 	}
 	protected := a.GetServerMapSyncProtectedFiles()
 	resolveSyncProtectedLocalIDs(root, local, manifest, protected)
-	return buildSyncPlanWithProtection(server, root, manifest, local, serverDownloadOnly, verifyMapContents, protected), nil
+	tasks := a.GetDownloadTasks()
+	if reuse && verifyMapContents {
+		// Pending checks are transient: never leave a stale "checking" entry after a restart or history removal.
+		maps.DeleteFunc(cache.digests, func(_ string, item syncFileDigest) bool { return item.sum == "" })
+		for _, task := range tasks {
+			c := task.syncCheck
+			if task.Status == "completed" && task.syncDownload && c.Server == server && (c.digest != "" || c.State == "checking") && strings.EqualFold(task.rootDir, root) && c.CheckedAt >= cache.created.UnixNano() {
+				cache.digests[task.Filename] = syncFileDigest{c.Size, c.Modified, c.digest}
+			}
+		}
+	}
+	plan := buildSyncPlanWithDigests(server, root, manifest, local, serverDownloadOnly, verifyMapContents, protected, cache.digests)
+	plan.matchDownloads(tasks, manifest.Maps)
+	plan.showDownloadChecks(tasks)
+	return plan, nil
 }
 
 func resolveSyncProtectedLocalIDs(root string, local []ServerSyncLocal, manifest serverSyncManifest, localRules []string) {
@@ -486,13 +576,41 @@ func resolveSyncProtectedLocalIDs(root string, local []ServerSyncLocal, manifest
 }
 
 func (a *App) PreviewServerMapSync(serverDownloadOnly, verifyMapContents bool) (ServerMapSyncPreview, error) {
+	return a.previewSync(serverDownloadOnly, verifyMapContents, false)
+}
+
+func (a *App) CheckServerMapSync(serverDownloadOnly, verifyMapContents bool) (ServerMapSyncPreview, error) {
+	return a.previewSync(serverDownloadOnly, verifyMapContents, true)
+}
+
+// Caller holds mapSyncMu. Discard checks that were started against old settings.
+func (a *App) resetMapSync() {
+	a.mapSyncGeneration++
+	a.mapSyncCache = syncManifestCache{}
+	a.mapSyncPlan = nil
+}
+
+func (a *App) previewSync(serverDownloadOnly, verifyMapContents, cached bool) (ServerMapSyncPreview, error) {
+	a.mapSyncMu.Lock()
+	a.mapSyncGeneration++
+	generation := a.mapSyncGeneration
+	var cache syncManifestCache
+	if cached {
+		cache = a.mapSyncCache
+	}
+	a.mapSyncPlan = nil
+	a.mapSyncMu.Unlock()
+	// Network I/O and local hashing must not block the download queue or settings.
+	plan, err := a.planFromManifest(serverDownloadOnly, verifyMapContents, &cache)
 	a.mapSyncMu.Lock()
 	defer a.mapSyncMu.Unlock()
-	a.mapSyncPlan = nil
-	plan, err := a.makeSyncPlan(serverDownloadOnly, verifyMapContents)
+	if generation != a.mapSyncGeneration {
+		return ServerMapSyncPreview{}, errors.New("同步目录或选项已改变，请重新检查")
+	}
 	if err != nil {
 		return ServerMapSyncPreview{}, err
 	}
+	a.mapSyncCache = cache
 	a.mapSyncPlan = &plan
 	return plan.ServerMapSyncPreview, nil
 }
@@ -516,6 +634,17 @@ func hasManualSyncDownloads(missing []ServerSyncMap) bool {
 }
 
 func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (ServerMapSyncResult, error) {
+	return a.startServerMapSync(planID, cleanup, confirmed, "")
+}
+
+func (a *App) RepairServerMap(planID, mapID string, confirmed bool) (ServerMapSyncResult, error) {
+	if !confirmed || mapID == "" || !validServerMapFilename(mapID+".vpk") {
+		return ServerMapSyncResult{}, errors.New("请确认要替换的地图")
+	}
+	return a.startServerMapSync(planID, false, confirmed, mapID)
+}
+
+func (a *App) startServerMapSync(planID string, cleanup, confirmed bool, only string) (ServerMapSyncResult, error) {
 	a.mapSyncMu.Lock()
 	defer a.mapSyncMu.Unlock()
 	result := ServerMapSyncResult{Errors: []string{}}
@@ -523,12 +652,17 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 		return result, errors.New("预览已过期，请重新预览")
 	}
 	plan := *a.mapSyncPlan
+	if only != "" {
+		if err := plan.selectRepair(only); err != nil {
+			return result, err
+		}
+	}
+	if len(plan.Replacements) > 0 && !confirmed {
+		return result, errors.New("请先确认替换本机地图")
+	}
 	cleanup = cleanup && !plan.AllowlistEnabled
 	if err := requireServerMapSyncConfirmation(plan, confirmed); err != nil {
 		return result, err
-	}
-	if ((cleanup && len(plan.Cleanup) > 0) || len(plan.Replacements) > 0) && a.HasActiveDownloads() {
-		return result, errors.New("有正在下载的任务，未执行清理，请等待完成后重试")
 	}
 	workshopMaps := make([]ServerSyncMap, 0, len(plan.Missing))
 	seen := make(map[string]bool)
@@ -554,11 +688,13 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 		return result, err
 	}
 	if latest.ID != planID {
-		return result, errors.New("服务器清单或本机文件已改变，请重新预览后执行")
+		return result, errors.New("服务器清单、本机文件或待处理任务已改变，请重新检查后执行")
 	}
 	plan = latest
-	if ((cleanup && len(plan.Cleanup) > 0) || len(plan.Replacements) > 0) && a.HasActiveDownloads() {
-		return result, errors.New("有正在下载的任务，未执行清理，请等待完成后重试")
+	if only != "" {
+		if err := plan.selectRepair(only); err != nil {
+			return result, err
+		}
 	}
 	if a.GetRootDirectory() != plan.Directory {
 		// Resolve once more: users may switch the active directory during lookup.
@@ -572,7 +708,10 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 		toIsolate = append(toIsolate, plan.Cleanup...)
 	}
 	if len(toIsolate) > 0 {
+		// mapSyncMu prevents new admissions; latest already excluded occupied files.
+		syncFinalizeMu.Lock()
 		dir, count, err := quarantineSyncMaps(plan.Directory, toIsolate)
+		syncFinalizeMu.Unlock()
 		result.QuarantineDirectory, result.Quarantined = dir, count
 		if err != nil {
 			return result, err
@@ -591,12 +730,12 @@ func (a *App) StartServerMapSync(planID string, cleanup bool, confirmed bool) (S
 		a.startServerMapDownload(remote, plan.Directory)
 		result.Queued++
 	}
-	for _, item := range details {
+	for i, item := range details {
 		if a.hasQueuedMapDownload(item.PublishedFileId, plan.Directory) {
 			result.AlreadyQueued++
 			continue
 		}
-		a.createDownloadTask(item, a.GetWorkshopPreferredIP(), true, nil, plan.Directory, plan.AllowlistEnabled)
+		a.createCheckedTask(item, a.GetWorkshopPreferredIP(), true, nil, plan.Directory, plan.AllowlistEnabled, newSyncCheck(plan.Server, workshopMaps[i]))
 		result.Queued++
 	}
 	a.mapSyncPlan = nil

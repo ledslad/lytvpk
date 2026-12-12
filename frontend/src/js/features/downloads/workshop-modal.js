@@ -20,7 +20,6 @@ import {
   GetWorkshopDetailsGrouped,
   StartDownloadTask,
   CheckWorkshopExists,
-  IsSelectingIP,
 } from "../../../../wailsjs/go/app/App";
 
 const DOWNLOAD_ICON_SVG = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -247,7 +246,11 @@ export function openWorkshopModal() {
 
 export function openWorkshopParse(input, { autoParse = true } = {}) {
   cancelDownloadFeedback();
-  invalidateWorkshopParse();
+  if (autoParse) {
+    invalidateWorkshopParse();
+  } else {
+    resetWorkshopParseState();
+  }
   openWorkshopModal();
   document.getElementById("workshop-url").value = String(input ?? "");
   if (autoParse) {
@@ -739,15 +742,6 @@ async function startDownloadItemsWithReport(items, successMessage, button) {
   let cancelledCount = 0;
 
   try {
-    let waitingNoticeShown = false;
-    while (await IsSelectingIP()) {
-      if (!waitingNoticeShown) {
-        showNotification("正在优选最佳线路，完成后自动添加下载任务", "info");
-        waitingNoticeShown = true;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-
     for (const details of downloadableItems) {
       try {
         const existing = await CheckWorkshopExists(details.publishedfileid);

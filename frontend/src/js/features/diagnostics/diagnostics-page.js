@@ -8,6 +8,7 @@ export async function renderDiagnosticsPage({
   openVPKPackTool,
   openSprayTool,
   openSnapshotTool,
+  openSteamPlayerLookup,
   refreshFilesKeepFilter,
 } = {}) {
   const container = document.getElementById("diagnostics-page-content");
@@ -44,9 +45,6 @@ export async function renderDiagnosticsPage({
             <div class="diagnostics-tool-main">
               <div class="diagnostics-tool-title-row">
                 <h3>问题 Mod 查找</h3>
-                <span class="diagnostics-status ${problemScanActive ? "is-active" : ""}">
-                  ${problemScanActive ? "查找中" : "待开始"}
-                </span>
               </div>
               <p>按二分法保留当前测试半区，逐轮缩小单个问题 Mod 的范围。</p>
               ${
@@ -65,7 +63,6 @@ export async function renderDiagnosticsPage({
             <div class="diagnostics-tool-main">
               <div class="diagnostics-tool-title-row">
                 <h3>Mod 冲突检测</h3>
-                <span class="diagnostics-status">可检测</span>
               </div>
               <p>扫描当前 Mod 文件覆盖关系，按严重程度查看可能冲突的文件组。</p>
             </div>
@@ -79,7 +76,6 @@ export async function renderDiagnosticsPage({
             <div class="diagnostics-tool-main">
               <div class="diagnostics-tool-title-row">
                 <h3>Mod 模型面数检测</h3>
-                <span class="diagnostics-status">可检测</span>
               </div>
               <p>读取启用和创意工坊 Mod 内模型的 LOD0 顶点数与三角形数量，快速定位高面数资源。</p>
             </div>
@@ -93,7 +89,7 @@ export async function renderDiagnosticsPage({
       <section class="toolbox-section">
         <div class="toolbox-section-header">
           <h3>通用工具</h3>
-          <p>用于处理单个 VPK 文件和常见文件维护操作。</p>
+          <p>用于查询玩家资料、处理单个 VPK 文件和执行常见维护操作。</p>
         </div>
         <div class="diagnostics-tool-grid">
           <section class="diagnostics-tool-card">
@@ -101,7 +97,6 @@ export async function renderDiagnosticsPage({
             <div class="diagnostics-tool-main">
               <div class="diagnostics-tool-title-row">
                 <h3>VPK 解包</h3>
-                <span class="diagnostics-status">可使用</span>
               </div>
               <p>选择一个系统中的 VPK 文件，再选择目标位置，按 VPK 内部目录结构解包到同名文件夹。</p>
             </div>
@@ -115,7 +110,6 @@ export async function renderDiagnosticsPage({
             <div class="diagnostics-tool-main">
               <div class="diagnostics-tool-title-row">
                 <h3>VPK 打包</h3>
-                <span class="diagnostics-status">可使用</span>
               </div>
               <p>选择一个目录（VPK 根目录，即 materials/scripts 等的父目录），打包为 .vpk 文件，可放入 addons 或自选位置。</p>
             </div>
@@ -131,6 +125,7 @@ export async function renderDiagnosticsPage({
   appendMDMPReportTool(container, openMDMPReportTool);
   appendSnapshotTool(container, openSnapshotTool, refreshFilesKeepFilter);
   appendSprayTool(container, openSprayTool, refreshFilesKeepFilter);
+  prependSteamPlayerTool(container, openSteamPlayerLookup);
 
   document
     .getElementById("diagnostics-problem-scan-btn")
@@ -197,10 +192,7 @@ function appendMDMPReportTool(container, openMDMPReportTool) {
   row.className = "diagnostics-tool-title-row";
   const title = document.createElement("h3");
   title.textContent = "崩溃转储查看器";
-  const status = document.createElement("span");
-  status.className = "diagnostics-status";
-  status.textContent = "可解析";
-  row.append(title, status);
+  row.appendChild(title);
   const desc = document.createElement("p");
   desc.textContent =
     "选择 .mdmp 或 .dmp 文件，查看异常、线程、模块、内存范围和原始 stream 信息。";
@@ -234,10 +226,7 @@ function appendSprayTool(container, openSprayTool, refreshFilesKeepFilter) {
   row.className = "diagnostics-tool-title-row";
   const title = document.createElement("h3");
   title.textContent = "喷漆制作";
-  const status = document.createElement("span");
-  status.className = "diagnostics-status";
-  status.textContent = "可制作";
-  row.append(title, status);
+  row.appendChild(title);
   const desc = document.createElement("p");
   desc.textContent = "导入图片或 GIF，预览并保存 VTF/VMT 喷漆文件。";
   main.append(row, desc);
@@ -273,10 +262,7 @@ function appendSnapshotTool(container, openSnapshotTool, refreshFilesKeepFilter)
   row.className = "diagnostics-tool-title-row";
   const title = document.createElement("h3");
   title.textContent = "Mod 快照";
-  const status = document.createElement("span");
-  status.className = "diagnostics-status";
-  status.textContent = "可恢复";
-  row.append(title, status);
+  row.appendChild(title);
   const desc = document.createElement("p");
   desc.textContent = "保存当前启用状态或完整备份，恢复前可预览每一项文件变化。";
   main.append(row, desc);
@@ -291,6 +277,57 @@ function appendSnapshotTool(container, openSnapshotTool, refreshFilesKeepFilter)
 
   card.append(icon, main, button);
   generalGrid.prepend(card);
+}
+
+function prependSteamPlayerTool(container, openSteamPlayerLookup) {
+  const generalGrid = container.querySelectorAll(".diagnostics-tool-grid")[1];
+  if (!generalGrid) return;
+
+  const card = document.createElement("section");
+  card.className = "diagnostics-tool-card";
+
+  const icon = document.createElement("div");
+  icon.className = "diagnostics-tool-icon is-general";
+  icon.appendChild(createSteamPlayerIcon());
+
+  const main = document.createElement("div");
+  main.className = "diagnostics-tool-main";
+  const row = document.createElement("div");
+  row.className = "diagnostics-tool-title-row";
+  const title = document.createElement("h3");
+  title.textContent = "Steam 玩家信息查询";
+  row.appendChild(title);
+  const description = document.createElement("p");
+  description.textContent = "查看公开 Steam 资料和《求生之路 2》统计，并对比多位玩家。";
+  main.append(row, description);
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = "toolbox-steam-player-btn";
+  button.className = "btn btn-primary diagnostics-tool-action";
+  button.textContent = "打开查询";
+  button.addEventListener("click", () => openSteamPlayerLookup?.());
+
+  card.append(icon, main, button);
+  generalGrid.prepend(card);
+}
+
+function createSteamPlayerIcon() {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(svgNS, "svg");
+  icon.classList.add("icon-svg");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("fill", "none");
+  icon.setAttribute("stroke", "currentColor");
+  icon.setAttribute("stroke-width", "2");
+  icon.setAttribute("stroke-linecap", "round");
+  icon.setAttribute("stroke-linejoin", "round");
+
+  const path = document.createElementNS(svgNS, "path");
+  path.setAttribute("d", "M8.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM3 19v-1.5A4.5 4.5 0 0 1 7.5 13H11m8.2 5.2L22 21m-2-5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z");
+  icon.appendChild(path);
+  return icon;
 }
 
 function createDumpIcon() {

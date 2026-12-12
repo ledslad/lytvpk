@@ -27,7 +27,7 @@ func finalizeSyncDownload(task *DownloadTask, temporaryPath string) (string, err
 		return "", fmt.Errorf("同步文件大小不符：预期 %d，实际 %d", task.TotalSize, info.Size())
 	}
 	if task.serverMap != nil {
-		return finalizeServerMapDownload(task, temporaryPath)
+		return finalizeServerMapDownload(task, temporaryPath, info)
 	}
 	filename := filepath.Base(task.Filename)
 	if filename != task.WorkshopID+".vpk" {
@@ -131,7 +131,14 @@ func (a *App) commitDownloadFile(ctx context.Context, task *DownloadTask, tempor
 		if syncFileProtected(a.GetServerMapSyncProtectedFiles(), task.Filename, workshopID) {
 			return fmt.Errorf("本机保护白名单已跳过 %s", task.Filename)
 		}
-		_, err := finalizeSyncDownload(task, temporaryPath)
+		target, err := finalizeSyncDownload(task, temporaryPath)
+		if err == nil && task.syncCheck.State == "checking" {
+			if installed, statErr := os.Lstat(target); statErr == nil && installed.Mode().IsRegular() {
+				taskManager.mu.Lock()
+				task.syncCheck.recordFile(installed, "checking")
+				taskManager.mu.Unlock()
+			}
+		}
 		return err
 	}
 	return os.Rename(temporaryPath, targetPath)

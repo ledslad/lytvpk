@@ -1,7 +1,6 @@
 package network
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net"
@@ -20,9 +19,11 @@ type ImageProxyServer struct {
 }
 
 func NewImageProxyServer(selector *IPSelector) *ImageProxyServer {
+	thumbs := newWorkshopThumbnailProxy(selector)
+	thumbs.diskDir = thumbnailDirectory()
 	return &ImageProxyServer{
 		selector:   selector,
-		thumbnails: newWorkshopThumbnailProxy(selector),
+		thumbnails: thumbs,
 	}
 }
 
@@ -61,7 +62,7 @@ func (s *ImageProxyServer) GetProxyUrl(originalUrl string) string {
 	return fmt.Sprintf("http://127.0.0.1:%d/proxy?url=%s", s.port, url.QueryEscape(originalUrl))
 }
 
-// WorkshopThumbnailURL provides a bounded Steam thumbnail for a known-large list cover.
+// WorkshopThumbnailURL provides a bounded Steam thumbnail for a list cover.
 func (s *ImageProxyServer) WorkshopThumbnailURL(source string, preferIP bool) string {
 	return s.thumbnails.url(s.port, source, preferIP)
 }
@@ -79,46 +80,15 @@ func (s *ImageProxyServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 获取优选IP
-	// 注意：这里我们使用 IPSelector 的缓存结果
-	// 如果没有优选IP，就直接连接
-	bestIP := s.selector.GetCachedBestIP()
-
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-
-	// 如果有优选IP，强制使用该IP连接
-	if bestIP != "" {
-		dialer := &net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}
-		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, _ := net.SplitHostPort(addr)
-			// 只对目标主机使用优选IP
-			if host == targetUrl.Hostname() {
-				return dialer.DialContext(ctx, network, net.JoinHostPort(bestIP, port))
-			}
-			return dialer.DialContext(ctx, network, addr)
+	client := &http.Client{Timeout: 30 * time.Second}
+	var ip string
+	if isWorkshopThumbnailHost(targetUrl.Hostname()) {
+		ip = s.thumbnails.imageIP()
+		if ip != "" {
+			client.Transport = s.thumbnails.transportForPreferredIP(ip)
 		}
 	}
-
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   30 * time.Second,
-	}
-
-	req, err := http.NewRequest("GET", targetUrlStr, nil)
+	req, err := http.NewRequestWithContext(r.Context(), "GET", targetUrlStr, nil)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -133,6 +103,14 @@ func (s *ImageProxyServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	fmt.Printf("[Proxy] %s %s -> ", req.Method, targetUrlStr)
 
 	resp, err := client.Do(req)
+	if ip != "" && req.Context().Err() == nil && s.selector.GetFixedIP() == "" && (err != nil || resp.StatusCode == 403 || resp.StatusCode >= 500) {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		s.thumbnails.imageFailed(ip)
+		client.Transport = nil
+		resp, err = client.Do(req.Clone(req.Context()))
+	}
 	if err != nil {
 		fmt.Printf("ERROR: %v\n", err)
 		http.Error(w, fmt.Sprintf("Proxy error: %v", err), http.StatusBadGateway)

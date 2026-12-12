@@ -115,7 +115,7 @@ test.beforeEach((t) => {
     closeModal() {},
     showNotification: (message) => notifications.push(message),
     showError: (message) => errors.push(message),
-    openWorkshopParse: (id) => parsed.push(id),
+    openWorkshopParse: (id, options) => parsed.push({ id, options }),
     IsSelectingIP: async () => false,
     EventsOn(event, listener) {
       assert.equal(event, "ip_selection_end");
@@ -173,27 +173,12 @@ test("a readiness-check failure still delegates one request without leaking its 
   assert.doesNotMatch(view().textContent + notifications.join(" ") + errors.join(" "), /private|https?:|token|secret/);
 });
 
-test("waiting for IP selection preserves the protocol flow and cleans up its event listener", async (t) => {
+test("opening a workshop link does not wait for IP selection", async (t) => {
   workshopDeps.IsSelectingIP = async () => true;
-  const pending = handleProtocolWorkshop("101003");
-  await settle();
-  t.mock.timers.tick(500);
-  assert.deepEqual(requests, []);
-  assert.match(notifications.join(" "), /等待IP优选/);
-  selectionCallback();
-  await finishLayout(t, pending);
+  await finishLayout(t, handleProtocolWorkshop("101003"));
   assert.deepEqual(requests, ["101003"]);
-  assert.equal(selectionCleanup, 1);
-});
-
-test("the bounded IP wait continues once after thirty seconds", async (t) => {
-  workshopDeps.IsSelectingIP = async () => true;
-  const pending = handleProtocolWorkshop("101004");
-  await settle();
-  t.mock.timers.tick(30_000);
-  await finishLayout(t, pending);
-  assert.deepEqual(requests, ["101004"]);
-  assert.equal(selectionCleanup, 1);
+  assert.doesNotMatch(notifications.join(" "), /等待IP优选/);
+  assert.equal(selectionCleanup, 0);
 });
 
 test("changing line while readiness is pending prevents any delayed detail request", async (t) => {
@@ -210,18 +195,17 @@ test("changing line while readiness is pending prevents any delayed detail reque
   assert.deepEqual(errors, []);
 });
 
-test("changing line cancels an active IP wait and its late event cannot open a detail", async (t) => {
+test("changing line during background selection still cancels the scheduled detail", async (t) => {
   workshopDeps.IsSelectingIP = async () => true;
   const pending = handleProtocolWorkshop("101006");
   await settle();
-  const lateEvent = selectionCallback;
+  assert.equal(selectionCallback, null);
   setAPILineState("backup");
   await pending;
-  lateEvent();
   t.mock.timers.tick(31_000);
   await settle();
   assert.deepEqual(requests, []);
-  assert.equal(selectionCleanup, 1);
+  assert.equal(selectionCleanup, 0);
 });
 
 test("leaving the workshop page cancels a pending layout timer", async (t) => {
@@ -242,10 +226,10 @@ test("a newer protocol request or parse action invalidates an older delayed open
   assert.deepEqual(requests, ["101009"]);
   const delayed = handleProtocolWorkshop("101010");
   await settle();
-  await handleProtocolParse("101011");
+  await handleProtocolParse("101011,101012");
   await delayed;
   t.mock.timers.tick(500);
   await settle();
   assert.deepEqual(requests, ["101009"]);
-  assert.deepEqual(parsed, ["101011"]);
+  assert.deepEqual(parsed, [{ id: "101011,101012", options: { autoParse: false } }]);
 });

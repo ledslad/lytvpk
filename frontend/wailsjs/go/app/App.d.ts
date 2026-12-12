@@ -21,6 +21,8 @@ export function CheckConflicts():Promise<app.ConflictResult>;
 
 export function CheckModUpdates():Promise<app.UpdateCheckResult>;
 
+export function CheckServerMapSync(arg1:boolean,arg2:boolean):Promise<app.ServerMapSyncPreview>;
+
 export function CheckUpdate():Promise<app.UpdateInfo>;
 
 export function CheckWorkshopExists(arg1:string):Promise<app.ExistingWorkshopFile>;
@@ -113,6 +115,8 @@ export function GetDownloadExitRisk():Promise<app.DownloadExitRisk>;
 
 export function GetDownloadTasks():Promise<Array<app.DownloadTask>>;
 
+export function GetMCPStatus():Promise<app.MCPStatus>;
+
 export function GetMapName(arg1:string):Promise<string>;
 
 export function GetMirrors():Promise<Array<string>>;
@@ -167,6 +171,8 @@ export function GetWorkshopIPOptions():Promise<Array<network.IPOption>>;
 
 export function GetWorkshopIPSettings():Promise<app.WorkshopIPSettings>;
 
+export function GetWorkshopIPStatus():Promise<network.IPRouteStatus>;
+
 export function GetWorkshopMetaEnabled():Promise<boolean>;
 
 export function GetWorkshopPreferredIP():Promise<boolean>;
@@ -213,6 +219,8 @@ export function LogError(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function LookupServerMapSyncProtectionWorkshop(arg1:string):Promise<app.ServerMapSyncProtectionDetails>;
 
+export function LookupSteamPlayer(arg1:string):Promise<app.SteamPlayerLookupResult>;
+
 export function ManualRotateMods(arg1:app.RotationConfig):Promise<void>;
 
 export function MigrateLocalStorageConfig(arg1:app.LocalStorageMigrationPayload):Promise<void>;
@@ -243,9 +251,15 @@ export function PreviewServerMapSyncTrash():Promise<app.ServerMapSyncTrashPrevie
 
 export function PreviewSnapshotRestore(arg1:string):Promise<app.SnapshotRestorePlan>;
 
+export function RefreshWorkshopIP():Promise<void>;
+
 export function RenameSnapshot(arg1:string,arg2:string):Promise<void>;
 
 export function RenameVPKFile(arg1:string,arg2:string):Promise<string>;
+
+export function RepairServerMap(arg1:string,arg2:string,arg3:boolean):Promise<app.ServerMapSyncResult>;
+
+export function ReselectWorkshopIP():Promise<void>;
 
 export function RestartApplication():Promise<void>;
 
@@ -266,6 +280,10 @@ export function ResumeDownloadTask(arg1:string):Promise<void>;
 export function RetryDownloadTask(arg1:string):Promise<void>;
 
 export function RetryPanelMapUpload(arg1:string):Promise<void>;
+
+export function RevokeMCPToken():Promise<app.MCPStatus>;
+
+export function RotateMCPToken():Promise<string>;
 
 export function RotateMods():Promise<void>;
 
@@ -304,6 +322,10 @@ export function SetAPILine(arg1:string):Promise<void>;
 export function SetAddonListOrder(arg1:Array<string>):Promise<void>;
 
 export function SetAppUpdateCheckEnabled(arg1:boolean):Promise<void>;
+
+export function SetMCPSettings(arg1:app.MCPSettings):Promise<app.MCPStatus>;
+
+export function SetMaxConcurrentDownloads(arg1:number):Promise<void>;
 
 export function SetModRotation(arg1:app.RotationConfig):Promise<void>;
 
@@ -348,6 +370,8 @@ export function StartModelStatsScan():Promise<app.ModelStatsScanState>;
 export function StartPanelMapUpload(arg1:string,arg2:Array<string>):Promise<Array<string>>;
 
 export function StartProblemModScan():Promise<app.ProblemModScanSession>;
+
+export function StartProblemModScanWithFixed(arg1:Array<string>):Promise<app.ProblemModScanSession>;
 
 export function StartServerMapSync(arg1:string,arg2:boolean,arg3:boolean):Promise<app.ServerMapSyncResult>;
 

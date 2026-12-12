@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -27,8 +28,7 @@ func openStatsSQLite(t *testing.T, path string, mode string) *sql.DB {
 	if mode == "ro" {
 		query.Add("_pragma", "query_only(1)")
 	}
-	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", statsDatabaseURI(path, query))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +166,13 @@ func TestPersistentStatsRestoresAndMergesRequestsReceivedBeforeLoad(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
-		t.Errorf("statistics mode=%v, want 0600", info.Mode().Perm())
+	wantPerm := os.FileMode(0600)
+	if runtime.GOOS == "windows" {
+		// Go reports the read-only attribute, not NTFS ACLs, in FileMode.
+		wantPerm = 0666
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != wantPerm {
+		t.Errorf("statistics mode=%v, want regular file with mode %#o", info.Mode(), wantPerm)
 	}
 	if info.Size() > 2<<20 {
 		t.Errorf("statistics database exceeds 2 MiB: %d", info.Size())
@@ -504,7 +509,7 @@ func TestPersistentStatsRejectsInvalidSQLiteRows(t *testing.T) {
 }
 
 func TestPersistentStatsSQLiteSchemaAndBounds(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "stats.db")
+	path := filepath.Join(t.TempDir(), "stats #100%.db")
 	createStatsFile(t, path)
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) < 16 || string(raw[:16]) != "SQLite format 3\x00" {

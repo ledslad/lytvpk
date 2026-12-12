@@ -90,6 +90,28 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class MCPSettings {
+	    enabled: boolean;
+	    workshopAccess: boolean;
+	    modDownloadAccess: boolean;
+	    modReadAccess: boolean;
+	    modWriteAccess: boolean;
+	    port: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MCPSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.workshopAccess = source["workshopAccess"];
+	        this.modDownloadAccess = source["modDownloadAccess"];
+	        this.modReadAccess = source["modReadAccess"];
+	        this.modWriteAccess = source["modWriteAccess"];
+	        this.port = source["port"];
+	    }
+	}
 	export class ServerMapSyncProtectionDetails {
 	    title?: string;
 	    filename?: string;
@@ -168,6 +190,7 @@ export namespace app {
 	    modRotationConfig: RotationConfig;
 	    workshopPreferredIP?: boolean;
 	    workshopFixedIP?: string;
+	    workshopIPOperator?: string;
 	    workshopMetaEnabled?: boolean;
 	    workshopUpdateCheckEnabled?: boolean;
 	    workshopBrowserTarget?: string;
@@ -192,8 +215,11 @@ export namespace app {
 	    windowState?: WindowState;
 	    snapshotDirectory?: string;
 	    mapSyncServer: string;
+	    maxConcurrentDownloads: number;
 	    mapSyncProtectedFiles?: string[];
 	    mapSyncProtectionDetails?: Record<string, ServerMapSyncProtectionDetails>;
+	    mcpSettings?: MCPSettings;
+	    mcpTokenDigest?: string;
 	    migrationVersion: number;
 	
 	    static createFrom(source: any = {}) {
@@ -207,6 +233,7 @@ export namespace app {
 	        this.modRotationConfig = this.convertValues(source["modRotationConfig"], RotationConfig);
 	        this.workshopPreferredIP = source["workshopPreferredIP"];
 	        this.workshopFixedIP = source["workshopFixedIP"];
+	        this.workshopIPOperator = source["workshopIPOperator"];
 	        this.workshopMetaEnabled = source["workshopMetaEnabled"];
 	        this.workshopUpdateCheckEnabled = source["workshopUpdateCheckEnabled"];
 	        this.workshopBrowserTarget = source["workshopBrowserTarget"];
@@ -231,8 +258,11 @@ export namespace app {
 	        this.windowState = this.convertValues(source["windowState"], WindowState);
 	        this.snapshotDirectory = source["snapshotDirectory"];
 	        this.mapSyncServer = source["mapSyncServer"];
+	        this.maxConcurrentDownloads = source["maxConcurrentDownloads"];
 	        this.mapSyncProtectedFiles = source["mapSyncProtectedFiles"];
 	        this.mapSyncProtectionDetails = this.convertValues(source["mapSyncProtectionDetails"], ServerMapSyncProtectionDetails, true);
+	        this.mcpSettings = this.convertValues(source["mcpSettings"], MCPSettings);
+	        this.mcpTokenDigest = source["mcpTokenDigest"];
 	        this.migrationVersion = source["migrationVersion"];
 	    }
 	
@@ -541,11 +571,11 @@ export namespace app {
 	    location: string;
 	    size: number;
 	    enabled: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ExistingWorkshopFile(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.workshop_id = source["workshop_id"];
@@ -577,6 +607,45 @@ export namespace app {
 	        this.recentServers = source["recentServers"];
 	        this.watchLaterItems = source["watchLaterItems"];
 	    }
+	}
+	
+	export class MCPStatus {
+	    settings: MCPSettings;
+	    running: boolean;
+	    url: string;
+	    hasToken: boolean;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MCPStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.settings = this.convertValues(source["settings"], MCPSettings);
+	        this.running = source["running"];
+	        this.url = source["url"];
+	        this.hasToken = source["hasToken"];
+	        this.error = source["error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class MirrorWithLatency {
 	    url: string;
@@ -966,6 +1035,9 @@ export namespace app {
 	    rootDir: string;
 	    round: number;
 	    originalEnabled: ProblemModScanItem[];
+	    fixedMods?: ProblemModScanItem[];
+	    phase?: string;
+	    finding?: string;
 	    currentCandidates: ProblemModScanItem[];
 	    currentDisabled: ProblemModScanItem[];
 	    currentEnabled: ProblemModScanItem[];
@@ -986,6 +1058,9 @@ export namespace app {
 	        this.rootDir = source["rootDir"];
 	        this.round = source["round"];
 	        this.originalEnabled = this.convertValues(source["originalEnabled"], ProblemModScanItem);
+	        this.fixedMods = this.convertValues(source["fixedMods"], ProblemModScanItem);
+	        this.phase = source["phase"];
+	        this.finding = source["finding"];
 	        this.currentCandidates = this.convertValues(source["currentCandidates"], ProblemModScanItem);
 	        this.currentDisabled = this.convertValues(source["currentDisabled"], ProblemModScanItem);
 	        this.currentEnabled = this.convertValues(source["currentEnabled"], ProblemModScanItem);
@@ -1129,7 +1204,59 @@ export namespace app {
 	        this.sha256 = source["sha256"];
 	    }
 	}
+	export class SyncMapTransfer {
+	    id: string;
+	    map_id: string;
+	    title: string;
+	    status: string;
+	    progress: number;
+	    downloaded_size: number;
+	    total_size: number;
+	    speed: string;
+	    notice: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncMapTransfer(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.map_id = source["map_id"];
+	        this.title = source["title"];
+	        this.status = source["status"];
+	        this.progress = source["progress"];
+	        this.downloaded_size = source["downloaded_size"];
+	        this.total_size = source["total_size"];
+	        this.speed = source["speed"];
+	        this.notice = source["notice"];
+	    }
+	}
+	export class SyncInstalledMap {
+	    verification?: string;
+	    id: string;
+	    title: string;
+	    filename: string;
+	    size: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncInstalledMap(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.verification = source["verification"];
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.filename = source["filename"];
+	        this.size = source["size"];
+	    }
+	}
 	export class ServerMapSyncPreview {
+	    installed: SyncInstalledMap[];
+	    in_progress: SyncMapTransfer[];
+	    failed_ids: string[];
+	    busy_downloads: boolean;
 	    server_download_only: boolean;
 	    requires_confirmation: boolean;
 	    verify_map_contents: boolean;
@@ -1151,6 +1278,10 @@ export namespace app {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.installed = this.convertValues(source["installed"], SyncInstalledMap);
+	        this.in_progress = this.convertValues(source["in_progress"], SyncMapTransfer);
+	        this.failed_ids = source["failed_ids"];
+	        this.busy_downloads = source["busy_downloads"];
 	        this.server_download_only = source["server_download_only"];
 	        this.requires_confirmation = source["requires_confirmation"];
 	        this.verify_map_contents = source["verify_map_contents"];
@@ -1289,11 +1420,11 @@ export namespace app {
 	export class ServerMapSyncTrashRestoreResult {
 	    restored: number;
 	    errors: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ServerMapSyncTrashRestoreResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.restored = source["restored"];
@@ -1750,6 +1881,122 @@ export namespace app {
 	        this.vtfBase64 = source["vtfBase64"];
 	    }
 	}
+	export class SteamPlayerWeaponStats {
+	    shots?: number;
+	    hits?: number;
+	    kills?: number;
+	    headshots?: number;
+	    damage?: number;
+	    accuracy_percent?: number;
+	    headshot_rate_percent?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SteamPlayerWeaponStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.shots = source["shots"];
+	        this.hits = source["hits"];
+	        this.kills = source["kills"];
+	        this.headshots = source["headshots"];
+	        this.damage = source["damage"];
+	        this.accuracy_percent = source["accuracy_percent"];
+	        this.headshot_rate_percent = source["headshot_rate_percent"];
+	    }
+	}
+	export class SteamPlayerGameStats {
+	    playtime_seconds?: number;
+	    overview?: Record<string, number>;
+	    weapons?: Record<string, SteamPlayerWeaponStats>;
+	
+	    static createFrom(source: any = {}) {
+	        return new SteamPlayerGameStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.playtime_seconds = source["playtime_seconds"];
+	        this.overview = source["overview"];
+	        this.weapons = this.convertValues(source["weapons"], SteamPlayerWeaponStats, true);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SteamPlayerProfile {
+	    steamid64: string;
+	    nickname?: string;
+	    avatar_url?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SteamPlayerProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.steamid64 = source["steamid64"];
+	        this.nickname = source["nickname"];
+	        this.avatar_url = source["avatar_url"];
+	    }
+	}
+	export class SteamPlayerLookupResult {
+	    status: string;
+	    message?: string;
+	    retry_after_seconds?: number;
+	    player?: SteamPlayerProfile;
+	    game?: SteamPlayerGameStats;
+	
+	    static createFrom(source: any = {}) {
+	        return new SteamPlayerLookupResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.message = source["message"];
+	        this.retry_after_seconds = source["retry_after_seconds"];
+	        this.player = this.convertValues(source["player"], SteamPlayerProfile);
+	        this.game = this.convertValues(source["game"], SteamPlayerGameStats);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	
+	
 	export class UpdateCheckResult {
 	    total_updates: number;
 	    new_detected: number;
@@ -2054,6 +2301,7 @@ export namespace app {
 	export class WorkshopIPSettings {
 	    enabled: boolean;
 	    fixedIP: string;
+	    operator: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new WorkshopIPSettings(source);
@@ -2063,6 +2311,7 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
 	        this.fixedIP = source["fixedIP"];
+	        this.operator = source["operator"];
 	    }
 	}
 	export class WorkshopPreviewItem {
@@ -3186,6 +3435,7 @@ export namespace network {
 	export class IPOption {
 	    ip: string;
 	    category: string;
+	    recommend?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new IPOption(source);
@@ -3195,7 +3445,48 @@ export namespace network {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ip = source["ip"];
 	        this.category = source["category"];
+	        this.recommend = source["recommend"];
 	    }
+	}
+	export class IPRouteStatus {
+	    speed: number;
+	    latency_ms: number;
+	    checked_at: number;
+	    selecting: boolean;
+	    state: string;
+	    option: IPOption;
+	
+	    static createFrom(source: any = {}) {
+	        return new IPRouteStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.speed = source["speed"];
+	        this.latency_ms = source["latency_ms"];
+	        this.checked_at = source["checked_at"];
+	        this.selecting = source["selecting"];
+	        this.state = source["state"];
+	        this.option = this.convertValues(source["option"], IPOption);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

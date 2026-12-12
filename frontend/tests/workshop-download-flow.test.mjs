@@ -185,8 +185,8 @@ test("editing input or restoring history prevents a pending parse from replacing
 });
 
 test("download locks the button synchronously and snapshots direct URL and config before waiting", async () => {
-  const selection = Promise.withResolvers();
-  globalThis.__workshopFlowTest.IsSelectingIP = () => selection.promise;
+  const check = Promise.withResolvers();
+  globalThis.__workshopFlowTest.CheckWorkshopExists = () => check.promise;
   input("download-url").value = "https://example.com/original.vpk";
   config.workshopPreferredIP = true;
   const downloading = downloadWorkshopFile();
@@ -194,7 +194,7 @@ test("download locks the button synchronously and snapshots direct URL and confi
   assert.equal(await downloadWorkshopFile(), 0, "a repeated submission is ignored");
   input("download-url").value = "https://example.com/changed.vpk";
   config.workshopPreferredIP = false;
-  selection.resolve(false);
+  check.resolve(false);
   assert.equal(await downloading, 1);
   assert.equal(calls.tasks.length, 1);
   assert.equal(calls.tasks[0].details.file_url, "https://example.com/original.vpk");
@@ -225,18 +225,12 @@ test("a manual direct URL takes priority over preserved parse results and cleari
   assert.deepEqual(calls.tasks.map((task) => task.details.publishedfileid), ["995555", "996666"]);
 });
 
-test("IP selection polling retains the submitted items even when a new parse arrives", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let selecting = true;
-  globalThis.__workshopFlowTest.IsSelectingIP = async () => selecting;
+test("an ongoing IP selection does not block submission to the download queue", async () => {
+  globalThis.__workshopFlowTest.IsSelectingIP = async () => { throw new Error("unexpected IP gate"); };
   applyWorkshopGroups([group("777777")]);
   const downloading = downloadWorkshopFile();
-  await settle();
-  assert.equal(calls.tasks.length, 0);
   applyWorkshopGroups([group("888888")]);
-  selecting = false;
-  t.mock.timers.tick(1000);
-  await downloading;
+  assert.equal(await downloading, 1);
   assert.equal(calls.tasks[0].details.publishedfileid, "777777");
 });
 
