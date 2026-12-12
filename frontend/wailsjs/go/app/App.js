@@ -206,8 +206,12 @@ export function GetAppVersion() {
   return window['go']['app']['App']['GetAppVersion']();
 }
 
-export function GetCommunityServerStatuses() {
-  return window['go']['app']['App']['GetCommunityServerStatuses']();
+export function GetCommunityMapProgress(arg1) {
+  return window['go']['app']['App']['GetCommunityMapProgress'](arg1);
+}
+
+export function GetCommunityServerStatus(arg1) {
+  return window['go']['app']['App']['GetCommunityServerStatus'](arg1);
 }
 
 export function GetConfigMigrationVersion() {
@@ -754,8 +758,8 @@ export function StartServerMapSync(arg1, arg2, arg3) {
   return window['go']['app']['App']['StartServerMapSync'](arg1, arg2, arg3);
 }
 
-export function StreamServerMapSync(arg1, arg2, arg3) {
-  return window['go']['app']['App']['StreamServerMapSync'](arg1, arg2, arg3);
+export function StreamServerMapSync(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['StreamServerMapSync'](arg1, arg2, arg3, arg4);
 }
 
 export function SubmitProblemModScanResult(arg1) {

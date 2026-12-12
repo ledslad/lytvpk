@@ -2,9 +2,9 @@ import "../../../css/app/community-sync.css";
 import "../../../css/app/safehouse-library.css";
 import { handleProtocolWorkshop } from "../workshop/protocol.js";
 import {
-  ConnectToServer, GetCommunityServerStatuses, GetRootDirectory, GetSyncMapCover, DownloadServerMapGroup,
-  CheckServerMapSync, StreamServerMapSync, RepairServerMap, DownloadServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask, CancelDownloadTask,
-  PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
+  ConnectToServer, GetCommunityServerStatus, GetCommunityMapProgress, GetRootDirectory, GetSyncMapCover, DownloadServerMapGroup,
+  StreamServerMapSync, RepairServerMap, DownloadServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask, CancelDownloadTask,
+  StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
   PreviewServerMapSyncTrash, ClearServerMapSyncTrash,
   GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
   PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,
@@ -18,10 +18,10 @@ import { renderFileList } from "../file-list/render.js";
 
 export function mountSafehousePage() {
   return mountSafehouseView(document.getElementById("safehouse-page-content"), {
-    ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
+    ConnectToServer, GetCommunityServerStatus, GetCommunityMapProgress, GetRootDirectory,
     GetSyncMapCover, DownloadServerMapGroup, openWorkshop: handleProtocolWorkshop,
-    CheckServerMapSync, StreamServerMapSync, RepairServerMap, DownloadServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask, CancelDownloadTask, EventsOn,
-    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
+    StreamServerMapSync, RepairServerMap, DownloadServerMap, ResumeDownloadTask, PauseDownloadTask, ConfirmPauseDownloadTask, CancelDownloadTask, EventsOn,
+    StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
     GetServerMapSyncProtectedFiles, GetServerMapSyncProtectionDetails, LookupServerMapSyncProtectionWorkshop,
     PreviewServerMapSyncProtection, SetServerMapSyncProtectionRule,

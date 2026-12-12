@@ -107,7 +107,9 @@ export function GetAppConfig():Promise<app.ConfigFile>;
 
 export function GetAppVersion():Promise<string>;
 
-export function GetCommunityServerStatuses():Promise<app.CommunityServerStatuses>;
+export function GetCommunityMapProgress(arg1:string):Promise<app.CommunityProgress>;
+
+export function GetCommunityServerStatus(arg1:string):Promise<app.CommunityServerStatus>;
 
 export function GetConfigMigrationVersion():Promise<number>;
 
@@ -381,7 +383,7 @@ export function StartProblemModScanWithFixed(arg1:Array<string>):Promise<app.Pro
 
 export function StartServerMapSync(arg1:string,arg2:boolean,arg3:boolean):Promise<app.ServerMapSyncResult>;
 
-export function StreamServerMapSync(arg1:boolean,arg2:boolean,arg3:string):Promise<app.ServerMapSyncPreview>;
+export function StreamServerMapSync(arg1:boolean,arg2:boolean,arg3:string,arg4:boolean):Promise<app.ServerMapSyncPreview>;
 
 export function SubmitProblemModScanResult(arg1:string):Promise<app.ProblemModScanSession>;
 

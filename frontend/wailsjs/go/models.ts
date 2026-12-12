@@ -28,50 +28,46 @@ export namespace app {
 	        this.order = source["order"];
 	    }
 	}
-	export class CommunityServerStatus {
-	    id: string;
-	    online: boolean;
-	    name: string;
-	    server_name: string;
-	    map: string;
-	    map_id?: string;
-	    map_title: string;
-	    chapter: number;
-	    chapter_count: number;
-	    players: number;
-	    max_players: number;
-	    ping_ms: number;
+	export class CampaignProgress {
+	    first_map: string;
+	    status: string;
+	    total_chapters: number;
+	    best_chapter: number;
+	    completed_chapters: number;
+	    best_completed_chapters: number;
+	    last_played_at: string;
+	    last_completed_at: string;
 	
 	    static createFrom(source: any = {}) {
-	        return new CommunityServerStatus(source);
+	        return new CampaignProgress(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.first_map = source["first_map"];
+	        this.status = source["status"];
+	        this.total_chapters = source["total_chapters"];
+	        this.best_chapter = source["best_chapter"];
+	        this.completed_chapters = source["completed_chapters"];
+	        this.best_completed_chapters = source["best_completed_chapters"];
+	        this.last_played_at = source["last_played_at"];
+	        this.last_completed_at = source["last_completed_at"];
+	    }
+	}
+	export class CommunityMapProgress {
+	    id: string;
+	    play_progress_available: boolean;
+	    play_progress: CampaignProgress[];
+	
+	    static createFrom(source: any = {}) {
+	        return new CommunityMapProgress(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
-	        this.online = source["online"];
-	        this.name = source["name"];
-	        this.server_name = source["server_name"];
-	        this.map = source["map"];
-	        this.map_id = source["map_id"];
-	        this.map_title = source["map_title"];
-	        this.chapter = source["chapter"];
-	        this.chapter_count = source["chapter_count"];
-	        this.players = source["players"];
-	        this.max_players = source["max_players"];
-	        this.ping_ms = source["ping_ms"];
-	    }
-	}
-	export class CommunityServerStatuses {
-	    servers: CommunityServerStatus[];
-	
-	    static createFrom(source: any = {}) {
-	        return new CommunityServerStatuses(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.servers = this.convertValues(source["servers"], CommunityServerStatus);
+	        this.play_progress_available = source["play_progress_available"];
+	        this.play_progress = this.convertValues(source["play_progress"], CampaignProgress);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -91,6 +87,66 @@ export namespace app {
 		    }
 		    return a;
 		}
+	}
+	export class CommunityProgress {
+	    play_progress_available: boolean;
+	    maps: CommunityMapProgress[];
+	
+	    static createFrom(source: any = {}) {
+	        return new CommunityProgress(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.play_progress_available = source["play_progress_available"];
+	        this.maps = this.convertValues(source["maps"], CommunityMapProgress);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CommunityServerStatus {
+	    online: boolean;
+	    map: string;
+	    map_id?: string;
+	    map_title: string;
+	    campaign_first_map: string;
+	    chapter: number;
+	    chapter_count: number;
+	    players: number;
+	    max_players: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CommunityServerStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.online = source["online"];
+	        this.map = source["map"];
+	        this.map_id = source["map_id"];
+	        this.map_title = source["map_title"];
+	        this.campaign_first_map = source["campaign_first_map"];
+	        this.chapter = source["chapter"];
+	        this.chapter_count = source["chapter_count"];
+	        this.players = source["players"];
+	        this.max_players = source["max_players"];
+	    }
 	}
 	export class MCPSettings {
 	    enabled: boolean;

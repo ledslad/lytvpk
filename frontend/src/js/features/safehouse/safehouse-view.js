@@ -2,7 +2,8 @@ import { COMMUNITY_SERVER_PRESETS, formatSyncBytes, normalizeSyncSource } from "
 import { createSyncProtectionPanel, preferredProtectionRule } from "./sync-protection.js";
 import { transferSummary } from "./sync-progress.js";
 import { createInstalledMaps } from "./installed-maps.js";
-import { mapImage } from "./map-covers.js";
+import { officialCover, showScenery } from "./map-covers.js";
+import { cachedLibrary, saveLibrary } from "./library-cache.js";
 
 const COMMUNITY_GUIDE_PAGE = "https://l4d2.fastbot.top/server-guide";
 const COMMUNITY_MAP_WEBSITE = "https://l4d2.fastbot.top/";
@@ -62,19 +63,14 @@ function button(text, action, primary = false) {
   return node;
 }
 
-function statusPayload(value) {
-  if (typeof value === "string") return JSON.parse(value);
-  return value;
-}
-
 function isVisible(view) {
   return view.closest(".page-view")?.classList.contains("active") && !document.hidden;
 }
 
 function createCommunityView(parent, services) {
   const {
-    ConnectToServer, GetCommunityServerStatuses, GetRootDirectory,
-    PreviewServerMapSync, StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
+    ConnectToServer, GetRootDirectory,
+    StartServerMapSync, RestoreServerMapSyncTrashAll, RestoreServerMapSyncTrashEntry,
     PreviewServerMapSyncTrash, ClearServerMapSyncTrash, showConfirmModal,
     getConfig, saveConfig, BrowserOpenURL,
   } = services;
@@ -289,6 +285,7 @@ function createCommunityView(parent, services) {
 
   let currentPlan = null;
   let lastCompletePlan = null;
+  let showingCatalog = false;
   let currentTrash = null;
   let trashRequest = 0;
   let trashLoading = false;
@@ -296,7 +293,8 @@ function createCommunityView(parent, services) {
   let busy = false;
   let statusBusy = false;
   let requestSequence = 0;
-  let lastStatusAt = 0;
+  let playSource, playHistory, playLive;
+  let lastContextAt = 0;
   let planSequence = 0;
   let contextSequence = 0;
   let refreshTimer;
@@ -372,6 +370,7 @@ function createCommunityView(parent, services) {
         headline.textContent = "";
       }
     }
+    headline.title = headline.textContent;
   }
 
   function primaryAction() {
@@ -445,6 +444,7 @@ function createCommunityView(parent, services) {
     }
     retireApproval();
     lastCompletePlan = null;
+    showingCatalog = false;
     refreshScenery();
     installed.render(null);
     cleanup.disabled = busy;
@@ -487,6 +487,7 @@ function createCommunityView(parent, services) {
     sourceSummary.title = `同步来源：${server}`;
     sourceSummary.append(icon("expand"));
     for (const [id, output] of statusViews) output.card.dataset.syncSource = String(preset?.id === id);
+    if (playSource && playSource !== server && isVisible(view)) void refreshStatuses();
   }
 
   function updateDirectory(root) {
@@ -495,7 +496,18 @@ function createCommunityView(parent, services) {
     directory.textContent = root ? `本机目录：${parts.length > 3 ? "… / " + parts.slice(-3).join(" / ") : root}` : "本机目录：尚未选择 addons 目录";
   }
 
+  function showCachedCatalog() {
+    if (currentPlan || lastCompletePlan || showingCatalog || sourceIsDirty()) return;
+    const server = source.dataset.source;
+    const items = cachedLibrary(server);
+    if (!items?.length) return;
+    installed.render({ server, directory: directory.dataset.directory, catalog: items });
+    showingCatalog = true;
+    headline.textContent = "上次清单 · 正在更新…";
+  }
+
   async function updateContext(check = false) {
+    lastContextAt = Date.now();
     const generation = ++contextSequence;
     const original = planSequence;
     const configured = getConfig().mapSyncServer || "cd.fastbot.top";
@@ -505,6 +517,7 @@ function createCommunityView(parent, services) {
       updateSource(configured);
       invalidatePlan();
     }
+    if (isVisible(view) && activeTab === 0 && !busy && (check || original !== planSequence)) showCachedCatalog();
     try {
       const root = await GetRootDirectory();
       if (generation !== contextSequence) return;
@@ -524,79 +537,79 @@ function createCommunityView(parent, services) {
     }
   }
 
-  // Display only. Never use a title or a BSP name to select downloads.
   function refreshScenery() {
     for (const preset of COMMUNITY_SERVER_PRESETS) {
-      const { scenery, live } = statusViews.get(preset.id);
+      const output = statusViews.get(preset.id);
+      const { live } = output;
       const cards = currentPlan?.server === preset.address ? currentPlan.map_cards || [] : [];
       let match;
-      if (live?.map_id) {
+      if (live?.map_id && ![".", ".."].includes(live.map_id)) {
         match = cards.find(card => card.id === live.map_id);
-        if (!match && ![".", ".."].includes(live.map_id)) {
+        if (match?.role === "dependency") match = cards.find(card => card.id === match.group_id && card.role === "main") || match;
+        if (!match?.cover && !match?.thumbnail) {
           match = { thumbnail: `https://${preset.address}/api/public/maps/${encodeURIComponent(live.map_id)}/thumbnail` };
         }
-      } else if (live) {
-        match = cards.find(card => card.id === live.map);
-        if (!match && live.map_title) {
-          const hits = cards.filter(card => ["main", "single"].includes(card.role) &&
-            (card.title === live.map_title || card.campaigns?.includes(live.map_title)));
-          if (hits.length === 1) match = hits[0];
-        }
       }
-      if (match?.role === "dependency") match = cards.find(card => card.id === match.group_id && card.role === "main") || match;
-      const key = JSON.stringify([match?.cover, match?.thumbnail]);
-      if (scenery.dataset.key === key) continue;
-      scenery.dataset.key = key;
-      scenery.replaceChildren();
-      if (match?.cover || match?.thumbnail) scenery.append(mapImage(element, match.cover, match.thumbnail));
+      showScenery(element, output, live?.map_id ? match?.cover : officialCover(live?.map), match?.thumbnail);
     }
   }
 
+  function showStatus(preset, server, failed) {
+    const output = statusViews.get(preset.id);
+    const available = server?.online === true;
+    output.live = available ? server : null;
+    if (available) {
+      output.state.replaceChildren(element("span", "", "在线"), element("strong", "community-server-count", `${server.players}/${server.max_players}`));
+    } else {
+      output.state.textContent = failed ? "状态查询失败" : "暂不可用";
+    }
+    output.state.dataset.state = available ? "online" : failed ? "error" : "offline";
+    output.map.title = server?.map || "";
+    const chapter = server?.chapter && server?.chapter_count ? ` · 第 ${server.chapter} / ${server.chapter_count} 关` : "";
+    const title = server?.map_title || server?.map || "未知地图";
+    const parts = title.match(/^(.+?)\s+[（(]([^（）()]+)[)）]$/);
+    output.map.textContent = available ? `${parts?.[1] || title}${chapter}` : "暂无地图信息";
+    if (available && parts) output.map.append(element("small", "", parts[2]));
+    output.info.textContent = available ? (server.players ? "" : "当前空服") : "可尝试直接连接";
+    refreshScenery();
+  }
+
   async function refreshStatuses() {
-    if (statusBusy) return;
-    statusBusy = true;
-    refresh.disabled = true;
+    const origin = source.dataset.source;
+    if (statusBusy && playSource === origin) return;
+    if (playSource !== origin) {
+      playSource = origin;
+      playHistory = playLive = null;
+      installed.updatePlay(origin, null, null);
+    }
+    statusBusy = refresh.disabled = true;
     const sequence = ++requestSequence;
+    const current = () => sequence === requestSequence && view.isConnected && origin === source.dataset.source;
+    const addresses = new Set([...COMMUNITY_SERVER_PRESETS.map(p => p.address), origin]);
+    async function status(address) {
+      const preset = COMMUNITY_SERVER_PRESETS.find(p => p.address === address);
+      let data;
+      try { data = await services.GetCommunityServerStatus(address); }
+      catch { data = null; }
+      if (!current()) return;
+      if (preset) showStatus(preset, data, !data);
+      if (address === origin) {
+        playLive = data;
+        installed.updatePlay(origin, playLive, playHistory);
+      }
+    }
+    async function progress() {
+      let data;
+      try { data = await services.GetCommunityMapProgress(origin); }
+      catch { data = null; }
+      if (!current()) return;
+      playHistory = Array.isArray(data?.maps) ? data : null;
+      installed.updatePlay(origin, playLive, playHistory);
+    }
     try {
-      const data = statusPayload(await GetCommunityServerStatuses());
-      if (!Array.isArray(data?.servers)) throw new Error("服务器状态数据无效");
-      if (sequence !== requestSequence) return;
-      for (const preset of COMMUNITY_SERVER_PRESETS) {
-        const output = statusViews.get(preset.id);
-        const server = data.servers.find((item) => item.id === preset.id);
-        const available = server?.online === true;
-        output.live = available ? server : null;
-        if (available) {
-          output.state.replaceChildren(element("span", "", "在线"), element("strong", "community-server-count", `${Number(server.players) || 0}/${Number(server.max_players) || 0}`));
-        } else {
-          output.state.textContent = "暂不可用";
-        }
-        output.state.dataset.state = available ? "online" : "offline";
-        output.map.title = [server?.server_name, preset.mode].filter(Boolean).join(" · ");
-        const chapter = server?.chapter && server?.chapter_count ? ` · 第 ${server.chapter} / ${server.chapter_count} 关` : "";
-        const title = server?.map_title || server?.map || "未知地图";
-        const parts = title.match(/^(.+?)\s+[（(]([^（）()]+)[)）]$/);
-        output.map.textContent = available ? `${parts?.[1] || title}${chapter}` : "暂无地图信息";
-        if (available && parts) output.map.append(element("small", "", parts[2]));
-        const ping = Number(server?.ping_ms);
-        output.info.textContent = available ? (ping > 0 ? `${ping} ms` : "延迟未知") : "可尝试直接连接";
-        output.info.dataset.ping = !available || !(ping > 0) ? "" : ping < 80 ? "fast" : ping < 160 ? "medium" : "slow";
-      }
-      lastStatusAt = Date.now();
-    } catch (error) {
-      for (const preset of COMMUNITY_SERVER_PRESETS) {
-        const output = statusViews.get(preset.id);
-        output.state.textContent = "状态查询失败";
-        output.live = null;
-        output.state.dataset.state = "error";
-        output.map.title = "";
-        output.map.textContent = "暂无地图信息";
-        output.info.textContent = String(error?.message || error);
-      }
+      await Promise.all([...Array.from(addresses, status), progress()]);
     } finally {
-      statusBusy = false;
-      refresh.disabled = false;
-      refreshScenery();
+      if (sequence === requestSequence) statusBusy = refresh.disabled = false;
     }
   }
 
@@ -623,12 +636,16 @@ function createCommunityView(parent, services) {
     const sequence = ++planSequence;
     setBusy(true);
     const verify = verifyMaps.checked;
-    if (!currentPlan || !passive) headline.textContent = "正在读取地图清单…";
+    const server = source.dataset.source;
+    showCachedCatalog();
+    if (!showingCatalog && !currentPlan && !lastCompletePlan) headline.textContent = "正在获取地图清单…";
+    else if (!passive && !showingCatalog) headline.textContent = "正在重新检查…";
     if (!passive || !["result", "refreshing"].includes(message.dataset.state)) message.textContent = "";
     function showPlan(plan) {
       // Local rules for retired files still apply, but belong only in the protection tab.
       plan.protected_cleanup = (plan.protected_cleanup || []).filter(item => item.protection !== "local" && item.protection !== "filename");
       currentPlan = plan;
+      showingCatalog = false;
       refreshScenery();
       updateDirectory(plan.directory);
       totals.replaceChildren();
@@ -638,24 +655,29 @@ function createCommunityView(parent, services) {
     }
     let unsubscribe;
     try {
-      let plan;
-      if (verify) {
-        const request = String(sequence);
-        unsubscribe = services.EventsOn(`map_sync_preview:${request}`, ({ preview, id, state }) => {
-          if (sequence !== planSequence || !busy || !view.isConnected) return;
-          if (preview) showPlan(preview);
-          else if (currentPlan && !currentPlan.id) {
-            const file = currentPlan.installed.find(item => item.id === id);
-            if (!file) return;
-            file.verification = state;
-            installed.updateVerification(id, state);
+      const request = String(sequence);
+      unsubscribe = services.EventsOn(`map_sync_preview:${request}`, ({ library, preview, id, state }) => {
+        if (sequence !== planSequence || !busy || !view.isConnected) return;
+        if (library) {
+          if (library.server !== server) return;
+          if (!currentPlan && !lastCompletePlan) {
+            installed.render({ server, directory: library.directory, catalog: library.items });
+            showingCatalog = true;
+            headline.textContent = library.items.length ? "正在检查本机文件…" : "服务器地图清单为空";
           }
-          updateApplyButton();
-        });
-        plan = await services.StreamServerMapSync(serverDownload.checked, passive, request);
-      } else {
-        plan = passive ? await services.CheckServerMapSync(serverDownload.checked, false) : await PreviewServerMapSync(serverDownload.checked, false);
-      }
+          saveLibrary(library);
+          return;
+        }
+        if (preview) showPlan(preview);
+        else if (currentPlan && !currentPlan.id) {
+          const file = currentPlan.installed.find(item => item.id === id);
+          if (!file) return;
+          file.verification = state;
+          installed.updateVerification(id, state);
+        }
+        updateApplyButton();
+      });
+      const plan = await services.StreamServerMapSync(serverDownload.checked, passive, request, verify);
       if (sequence !== planSequence) return;
       if (!plan?.id) throw new Error("未获得有效的同步预览");
       showPlan(plan);
@@ -673,6 +695,7 @@ function createCommunityView(parent, services) {
           installed.render(fallback, cleanup.checked && !fallback.allowlist_enabled);
         }
         retireApproval();
+        if (showingCatalog) headline.textContent = "仅显示地图清单 · 本机状态未确认";
         fail(error);
       }
     }
@@ -947,10 +970,14 @@ function createCommunityView(parent, services) {
     const checked = updateContext(true);
     if (activeTab === 1) void protection.refresh();
     if (activeTab === 2) void loadTrash(true, true);
-    if (Date.now() - lastStatusAt >= 30000) refreshStatuses();
+    if (isVisible(view)) void refreshStatuses();
     return checked;
   };
-  const visibilityChanged = () => { if (isVisible(view)) void updateContext(true); };
+  const visibilityChanged = () => {
+    if (!isVisible(view)) return;
+    void updateContext(true);
+    void refreshStatuses();
+  };
   document.addEventListener("visibilitychange", visibilityChanged);
   document.addEventListener("app:page-change", pageChanged);
   const interval = setInterval(() => {
@@ -963,10 +990,10 @@ function createCommunityView(parent, services) {
       return;
     }
     if (isVisible(view)) {
-      if (Date.now() - lastStatusAt >= 30000) refreshStatuses();
-      if (!busy) updateContext();
+      if (!busy && Date.now() - lastContextAt >= 30000) void updateContext();
+      void refreshStatuses();
     }
-  }, 30000);
+  }, 15000);
   updateContext();
   if (isVisible(view)) refreshStatuses();
   return { view, updateContext, refreshStatuses };

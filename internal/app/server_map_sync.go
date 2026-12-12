@@ -29,7 +29,6 @@ const defaultMapSyncServer = communityMapServer
 const publicMapsPath = "/api/public/maps"
 const mapSyncAllowlistQuery = "sync_mode=allowlist-v1&sync_protection=v1"
 const mapSyncLibraryQuery = mapSyncAllowlistQuery + "&library=v1"
-const communityStatusURL = "https://l4d2.fastbot.top/api/v1/servers"
 
 type ServerSyncMap struct {
 	card          SyncMapCard
@@ -201,8 +200,15 @@ func fetchCurrentSyncMaps(client *http.Client, base string) (serverSyncManifest,
 
 func fetchSyncManifest(client *http.Client, base string) (serverSyncManifest, error) {
 	current, err := fetchCurrentSyncMaps(client, base)
-	if err != nil || current.AllowlistEnabled {
+	if err != nil {
 		return current, err
+	}
+	return fetchSyncDeletions(client, base, current)
+}
+
+func fetchSyncDeletions(client *http.Client, base string, current serverSyncManifest) (serverSyncManifest, error) {
+	if current.AllowlistEnabled {
+		return current, nil
 	}
 	offset, total := 0, -1
 	for page := 0; page < 11; page++ {
@@ -590,6 +596,7 @@ func (a *App) planFromManifest(serverDownloadOnly, verifyMapContents bool, cache
 		return serverMapSyncPlan{}, err
 	}
 	var manifest serverSyncManifest
+	var cards []SyncMapCard
 	sameScope := cache.verify == verifyMapContents && cache.server == server && cache.root == root && cache.serverOnly == serverDownloadOnly
 	reuse := passive && sameScope && time.Since(cache.created) < 5*time.Minute && (cache.refreshAfter.IsZero() || time.Now().Before(cache.refreshAfter))
 	if reuse && verifyMapContents && cache.supersededBy(a.GetDownloadTasks()) {
@@ -599,7 +606,26 @@ func (a *App) planFromManifest(serverDownloadOnly, verifyMapContents bool, cache
 		manifest = cache.manifest
 	} else {
 		client := syncSourceClient(90 * time.Second)
-		manifest, err = fetchSyncManifest(client, "https://"+server)
+		manifest, err = fetchCurrentSyncMaps(client, "https://"+server)
+		if err != nil {
+			return serverMapSyncPlan{}, err
+		}
+		// The public catalog can be browsed before deletion history, download
+		// sources or local files are available. It never authorizes an action.
+		if report != nil {
+			cards = a.syncMapCards(server, manifest.Maps)
+			items := make([]syncLibraryItem, len(cards))
+			for i, card := range cards {
+				m := manifest.Maps[i]
+				card.Title = defaultString(card.Title, m.Title)
+				card.PreviewURL, card.SHA256 = "", ""
+				items[i] = syncLibraryItem{SyncMapCard: card, Size: m.Size}
+			}
+			if !report(syncPreviewUpdate{Library: &syncLibrary{Server: server, Directory: root, Items: items}}) {
+				return serverMapSyncPlan{}, errors.New("同步预览已失效")
+			}
+		}
+		manifest, err = fetchSyncDeletions(client, "https://"+server, manifest)
 		if err != nil {
 			return serverMapSyncPlan{}, err
 		}
@@ -643,7 +669,9 @@ func (a *App) planFromManifest(serverDownloadOnly, verifyMapContents bool, cache
 	if verifyMapContents {
 		cache.refreshDigests(local, tasks, passive && sameScope)
 	}
-	cards := a.syncMapCards(server, manifest.Maps)
+	if cards == nil {
+		cards = a.syncMapCards(server, manifest.Maps)
+	}
 	build := func(verification syncVerification) serverMapSyncPlan {
 		plan := assembleSyncPlan(server, root, manifest, local, serverDownloadOnly, verifyMapContents, protected, verification)
 		plan.matchDownloads(tasks, manifest.Maps)
@@ -703,15 +731,27 @@ func (a *App) CheckServerMapSync(serverDownloadOnly, verifyMapContents bool) (Se
 	return a.previewSync(serverDownloadOnly, verifyMapContents, true, nil)
 }
 
+type syncLibraryItem struct {
+	SyncMapCard
+	Size int64 `json:"size"`
+}
+
+type syncLibrary struct {
+	Server    string            `json:"server"`
+	Directory string            `json:"directory"`
+	Items     []syncLibraryItem `json:"items"`
+}
+
 type syncPreviewUpdate struct {
+	Library *syncLibrary          `json:"library,omitempty"`
 	Preview *ServerMapSyncPreview `json:"preview,omitempty"`
 	ID      string                `json:"id,omitempty"`
 	State   string                `json:"state,omitempty"`
 }
 
 // Wails runs the request off the UI thread. Only the returned final plan can be executed.
-func (a *App) StreamServerMapSync(serverDownloadOnly, cached bool, request string) (ServerMapSyncPreview, error) {
-	return a.previewSync(serverDownloadOnly, true, cached, func(update syncPreviewUpdate) {
+func (a *App) StreamServerMapSync(serverDownloadOnly, cached bool, request string, verify bool) (ServerMapSyncPreview, error) {
+	return a.previewSync(serverDownloadOnly, verify, cached, func(update syncPreviewUpdate) {
 		if a.ctx != nil && a.ctx.Value("events") != nil {
 			runtime.EventsEmit(a.ctx, "map_sync_preview:"+request, update)
 		}
@@ -1041,25 +1081,56 @@ func quarantineSyncMaps(root string, files []ServerSyncLocal) (string, int, erro
 }
 
 type CommunityServerStatus struct {
-	ID           string `json:"id"`
 	Online       bool   `json:"online"`
-	Name         string `json:"name"`
-	ServerName   string `json:"server_name"`
 	Map          string `json:"map"`
 	MapID        string `json:"map_id,omitempty"`
 	MapTitle     string `json:"map_title"`
+	FirstMap     string `json:"campaign_first_map"`
 	Chapter      int    `json:"chapter"`
 	ChapterCount int    `json:"chapter_count"`
 	Players      int    `json:"players"`
 	MaxPlayers   int    `json:"max_players"`
-	Ping         int    `json:"ping_ms"`
-}
-type CommunityServerStatuses struct {
-	Servers []CommunityServerStatus `json:"servers"`
 }
 
-func (a *App) GetCommunityServerStatuses() (CommunityServerStatuses, error) {
-	var data CommunityServerStatuses
-	err := syncJSON(&http.Client{Timeout: 15 * time.Second}, communityStatusURL, &data)
+type CampaignProgress struct {
+	FirstMap      string `json:"first_map"`
+	Status        string `json:"status"`
+	Total         int    `json:"total_chapters"`
+	Best          int    `json:"best_chapter"`
+	Completed     int    `json:"completed_chapters"`
+	BestCompleted int    `json:"best_completed_chapters"`
+	LastPlayed    string `json:"last_played_at"`
+	LastCompleted string `json:"last_completed_at"`
+}
+
+type CommunityMapProgress struct {
+	ID        string             `json:"id"`
+	Available bool               `json:"play_progress_available"`
+	Progress  []CampaignProgress `json:"play_progress"`
+}
+
+type CommunityProgress struct {
+	Available bool                   `json:"play_progress_available"`
+	Maps      []CommunityMapProgress `json:"maps"`
+}
+
+func fetchCommunityPlay(server, path string, output any) error {
+	host, err := normalizeMapSyncServer(server)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return syncJSON(client, "https://"+host+path, output)
+}
+
+func (a *App) GetCommunityServerStatus(server string) (CommunityServerStatus, error) {
+	var data CommunityServerStatus
+	err := fetchCommunityPlay(server, "/api/public/server/status", &data)
+	return data, err
+}
+
+func (a *App) GetCommunityMapProgress(server string) (CommunityProgress, error) {
+	var data CommunityProgress
+	err := fetchCommunityPlay(server, publicMapsPath+"/progress", &data)
 	return data, err
 }

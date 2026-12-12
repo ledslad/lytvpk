@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountSafehouseView } from "../src/js/features/safehouse/safehouse-view.js";
+import { playRows } from "../src/js/features/safehouse/play-progress.js";
+import { officialCover } from "../src/js/features/safehouse/map-covers.js";
 
 // Small DOM fixture for exercising the page's async actions without Wails.
 class Node {
@@ -49,7 +51,7 @@ async function fixture(t, initialRules = []) {
   globalThis.document = doc;
   t.after(() => { globalThis.document = previousDocument; });
   const timer = { callback: null };
-  t.mock.method(globalThis, "setInterval", (callback) => { timer.callback = callback; return 1; });
+  t.mock.method(globalThis, "setInterval", (callback, ms) => { timer.callback = callback; timer.ms = ms; return 1; });
   t.mock.method(globalThis, "clearInterval", () => {});
   const page = new Node("section");
   page.connected = true;
@@ -67,8 +69,8 @@ async function fixture(t, initialRules = []) {
     },
     DownloadServerMapGroup: async (...args) => { state.group = args; return { queued: args[2].length }; },
     EventsOn: (name, fn) => { state.events[name] = fn; return () => delete state.events[name]; },
-    StreamServerMapSync: (serverOnly, cached) => cached
-      ? services.CheckServerMapSync(serverOnly, true) : services.PreviewServerMapSync(serverOnly, true),
+    StreamServerMapSync: (serverOnly, cached, request, verify) => cached
+      ? services.CheckServerMapSync(serverOnly, verify) : services.PreviewServerMapSync(serverOnly, verify),
     CheckServerMapSync: async (...args) => {
       state.checks.push(args);
       return structuredClone(state.plan || { id: "auto", directory: state.root, present: 1 });
@@ -94,9 +96,10 @@ async function fixture(t, initialRules = []) {
       else delete state.protectionDetails[file];
       return protectedFiles;
     },
-    GetCommunityServerStatuses: async () => {
+    GetCommunityMapProgress: async () => state.history,
+    GetCommunityServerStatus: async address => {
       state.statusCalls++;
-      return { servers: [{ id: "cd", online: true, players: 4, max_players: 8, map_title: "Test campaign" }] };
+      return address === "cd.fastbot.top" ? { online: true, players: 4, max_players: 8, map_id: "test", map_title: "Test campaign" } : null;
     },
     ConnectToServer: async (address) => state.connected.push(address),
     PreviewServerMapSync: async (serverDownloadOnly, verifyMaps) => {
@@ -132,6 +135,76 @@ async function fixture(t, initialRules = []) {
   const message = findAll(parent, (node) => node.className === "community-sync-message")[0];
   return { parent, page, doc, state, services, mounted, button, source, message, timer };
 }
+
+test("catalog appears before history and hashes, keeping the same group through completion", async t => {
+  const { services, state, parent, button, mounted } = await fixture(t);
+  const history = Promise.withResolvers(), final = Promise.withResolvers();
+  services.GetCommunityMapProgress = () => history.promise;
+  const polling = mounted.refreshStatuses();
+  const items = [{ id: "a", title: "First", group_id: "a", role: "main", size: 10 },
+    { id: "b", title: "Second", group_id: "a", role: "dependency", size: 10 }];
+  const server = state.config.mapSyncServer, directory = state.root;
+  let emit;
+  services.StreamServerMapSync = (_, cached, request) => {
+    emit = state.events[`map_sync_preview:${request}`];
+    emit({ library: { server, directory, items } });
+    return final.promise;
+  };
+  const checking = button("检查地图").emit("click");
+  const list = findAll(parent, n => n.className === "safehouse-installed-list")[0];
+  const group = list.children[0];
+  assert.match(group.textContent, /First.*待检查/);
+  assert.ok(button("同步地图").disabled);
+  await button("查看分卷").emit("click");
+  list.scrollTop = 68;
+  const plan = { server, directory, map_cards: items, present: 2,
+    installed: items.map(({ id, size }) => ({ id, size, filename: `${id}.vpk`, verification: "pending_check" })) };
+  emit({ preview: structuredClone(plan) });
+  emit({ id: "a", state: "checking" });
+  assert.match(group.textContent, /正在校验/);
+  history.resolve({ play_progress_available: true, maps: [{ id: "a", play_progress_available: true,
+    play_progress: [{ first_map: "ch1", status: "completed" }] }] });
+  await polling;
+  assert.match(group.textContent, /已通关/);
+  for (const file of plan.installed) emit({ id: file.id, state: file.verification = "verified" });
+  final.resolve({ ...plan, id: "ready" });
+  await checking;
+  assert.equal(list.children[0], group);
+  assert.equal(list.scrollTop, 68);
+  assert.ok(button("收起分卷"));
+  assert.match(group.textContent, /校验通过 2\/2/);
+});
+
+test("a cached catalog is read-only, excludes local state and never crosses sources", async t => {
+  const { services, state, parent, button, source } = await fixture(t);
+  const prev = globalThis.window;
+  const storage = new Map();
+  globalThis.window = { localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) } };
+  t.after(() => { globalThis.window = prev; });
+  const first = { server: state.config.mapSyncServer, directory: state.root,
+    items: [{ id: "a", title: "Cached title", cover: "temporary-url", verification: "verified" }] };
+  services.StreamServerMapSync = async (_, cached, request) => {
+    state.events[`map_sync_preview:${request}`]({ library: first });
+    throw new Error("history offline");
+  };
+  await button("检查地图").emit("click");
+  assert.doesNotMatch([...storage.values()][0], /addons|temporary-url|verified/);
+  const verify = findAll(parent, n => n.id === "safehouse-verify-maps")[0];
+  verify.checked = false;
+  await verify.emit("change");
+  const response = Promise.withResolvers();
+  services.StreamServerMapSync = () => response.promise;
+  const pending = button("检查地图").emit("click");
+  assert.match(parent.textContent, /上次清单.*Cached title.*待检查/);
+  response.reject(new Error("offline"));
+  await pending;
+  assert.ok(button("同步地图").disabled);
+  source.value = "gd.fastbot.top";
+  await source.emit("input");
+  await button("保存").emit("click");
+  await button("检查地图").emit("click");
+  assert.doesNotMatch(parent.textContent, /Cached title/);
+});
 
 test("streamed preview is searchable and shows only the current check before approval", async t => {
   const { services, state, parent, button } = await fixture(t);
@@ -177,6 +250,44 @@ test("streamed preview is searchable and shows only the current check before app
   assert.doesNotMatch(parent.textContent, /正在校验|待校验/);
   await button("同步地图").emit("click");
   assert.equal(state.started[0][0], "final");
+});
+
+test("recheck preserves row order and anchors the visible map when priorities change", async t => {
+  const { services, state, parent, button } = await fixture(t);
+  const plan = { server: state.config.mapSyncServer, directory: state.root, present: 4,
+    installed: ["a", "b", "c", "d"].map(id => ({ id, filename: `${id}.vpk`, verification: id === "c" ? "mismatch" : "verified" })) };
+  state.plan = { ...plan, id: "old" };
+  await button("检查地图").emit("click");
+  const list = findAll(parent, n => n.className === "safehouse-installed-list")[0];
+  const keys = () => list.children.map(n => n.dataset.anchor);
+  const before = ["map:c", "map:a", "map:b", "map:d"];
+  assert.deepEqual(keys(), before);
+  list.getBoundingClientRect = () => ({ top: 100 });
+  const replace = list.replaceChildren.bind(list);
+  list.replaceChildren = (...nodes) => {
+    replace(...nodes);
+    nodes.forEach((node, i) => {
+      node.getBoundingClientRect = () => ({ top: 100 + 80*i - list.scrollTop, bottom: 180 + 80*i - list.scrollTop });
+    });
+  };
+  list.replaceChildren(...list.children);
+  list.scrollTop = 93;
+  const result = Promise.withResolvers();
+  services.StreamServerMapSync = (_, cached, request) => {
+    const send = state.events[`map_sync_preview:${request}`];
+    send({ preview: { ...plan, installed: plan.installed.map(item => ({ ...item, verification: "pending_check" })) } });
+    send({ id: "b", state: "checking" });
+    send({ id: "b", state: "mismatch" });
+    return result.promise;
+  };
+  const check = button("重新检查").emit("click");
+  assert.deepEqual(keys(), before);
+  assert.equal(list.scrollTop, 93);
+  plan.installed[1].verification = "mismatch";
+  result.resolve({ ...plan, id: "done" });
+  await check;
+  assert.deepEqual(keys(), ["map:b", "map:c", "map:a", "map:d"]);
+  assert.equal(list.scrollTop, 173);
 });
 
 test("changing directories discards late verification events and the old final plan", async t => {
@@ -491,7 +602,7 @@ test("a whole retired campaign stays grouped; legacy entries stay single and opt
   const group = list.children.find(n => n.className === "safehouse-campaign");
   assert.match(group.textContent, /原战役.*整组移除 2\/2.*地图包main.vpk.*依赖包part.vpk/s);
   assert.doesNotMatch(group.textContent, /legacy|下载|补齐/);
-  assert.equal(findAll(group, n => n.textContent === "保留").length, 2);
+  assert.equal(findAll(group, n => n.tagName === "button" && n.textContent === "保留").length, 2);
   const cleanup = findAll(parent, n => n.type === "checkbox")[0];
   cleanup.checked = false;
   await cleanup.emit("change");
@@ -698,16 +809,153 @@ test("status refresh belongs to the safehouse page and server connections remain
   page.className = "page-view active";
   await doc.emit("app:page-change", { detail: { page: "safehouse" } });
   await Promise.resolve();
-  assert.equal(state.statusCalls, 1);
+  assert.equal(state.statusCalls, 2);
+  assert.equal(timer.ms, 15000);
   page.className = "page-view";
   timer.callback();
-  assert.equal(state.statusCalls, 1);
+  assert.equal(state.statusCalls, 2);
   const connect = findAll(parent, (node) => node.tagName === "button" && node.textContent === "加入服务器");
   assert.equal(connect.length, 2);
   assert.ok(connect.every(node => node.classList.contains("btn-primary")));
   await connect[0].emit("click");
   await connect[1].emit("click");
   assert.deepEqual(state.connected, ["cd.fastbot.top", "gd.fastbot.top"]);
+});
+
+test("official covers use the local game handler, never an arbitrary path", () => {
+  for (const [i, chapter] of ["hotel", "highway", "plankcountry", "milltown_a", "waterfront", "riverbank", "docks", "apartment", "alleys", "caves", "greenhouse", "hilltop", "alpinecreek", "junkyard"].entries()) {
+    const url = officialCover(`C${i + 1}M1_${chapter}`);
+    assert.equal(url, `/campaigns/c${i + 1}.jpg`);
+  }
+  for (const code of ["c2m1_custom", "../c1m1_hotel", "c1m1_hotel.vtf", "", null]) assert.equal(officialCover(code), undefined);
+});
+
+test("server scenery reuses the campaign, fades only on load and ignores late arrivals", async t => {
+  const { services, parent, mounted } = await fixture(t);
+  const previous = globalThis.window;
+  globalThis.window = { matchMedia: () => ({ matches: false }) };
+  t.after(() => { globalThis.window = previous; });
+  const images = () => findAll(parent, n => n.tagName === "img");
+  let live = { online: true, map: "c2m4_barns", players: 0, max_players: 16, chapter: 4, chapter_count: 5 };
+  services.GetCommunityServerStatus = async address => {
+    if (address.startsWith("cd.")) throw new Error("unreachable");
+    return live;
+  };
+  await mounted.refreshStatuses();
+  const [first] = images();
+  assert.equal(first.src, "/campaigns/c2.jpg");
+  await first.emit("load");
+  live = { ...live, map: "c2m5_concert", chapter: 5 };
+  await mounted.refreshStatuses();
+  assert.equal(images()[0], first);
+  assert.match(parent.textContent, /第 5 \/ 5 关/);
+  live.map = "c1m1_hotel";
+  await mounted.refreshStatuses();
+  const delayed = images()[1];
+  assert.equal(delayed.dataset.ready, "false");
+  live.map = "c14m2_lighthouse";
+  await mounted.refreshStatuses();
+  await delayed.emit("load");
+  assert.deepEqual(images().map(n => n.src), ["/campaigns/c2.jpg", "/campaigns/c14.jpg"]);
+  const incoming = images()[1];
+  let finish;
+  incoming.animate = (_, options) => {
+    assert.equal(options.duration, 300);
+    return { finished: new Promise(resolve => { finish = resolve; }) };
+  };
+  await incoming.emit("load");
+  assert.equal(images().length, 2);
+  finish();
+  await Promise.resolve();
+  assert.deepEqual(images().map(n => n.src), ["/campaigns/c14.jpg"]);
+  live = { ...live, map: "c1m1_hotel", map_id: "a" };
+  await mounted.refreshStatuses();
+  const third = images()[1];
+  assert.equal(third.src, "https://gd.fastbot.top/api/public/maps/a/thumbnail");
+  globalThis.window.matchMedia = () => ({ matches: true });
+  await third.emit("load");
+  assert.equal(images()[0], third);
+  live.map = "custom2";
+  await mounted.refreshStatuses();
+  assert.equal(images()[0], third);
+  live.map_id = "b";
+  await mounted.refreshStatuses();
+  await images()[1].emit("error");
+  assert.equal(images().length, 0);
+  assert.match(parent.textContent, /状态查询失败/);
+});
+
+test("live and history only update the active group, without rebuilding its rows or rechecking files", async t => {
+  const { state, parent, button, mounted, services, timer, page, doc } = await fixture(t);
+  state.plan = { id: "p", server: state.config.mapSyncServer, directory: state.root,
+    map_cards: [{ id: "test", role: "main", group_id: "test", title: "Map" }, { id: "b", role: "dependency", group_id: "test" }],
+    installed: ["test", "b"].map(id => ({ id, filename: `${id}.vpk`, verification: "verified" })) };
+  state.history = { play_progress_available: true, maps: [{ id: "test", play_progress_available: true,
+    play_progress: [{ first_map: "first", status: "playing", completed_chapters: 1, best_chapter: 3, best_completed_chapters: 3,
+      total_chapters: 3, last_completed_at: "2026-12-12T14:17:21Z" }] }] };
+  await button("检查地图").emit("click");
+  await button("查看分卷").emit("click");
+  const live = { online: true, map_id: "test", players: 2, max_players: 8, chapter: 2, chapter_count: 3, campaign_first_map: "first" };
+  services.GetCommunityServerStatus = async () => live;
+  await mounted.refreshStatuses();
+  const labels = () => findAll(parent, n => n.className === "safehouse-play-label");
+  assert.equal(labels().length, 1);
+  const label = labels()[0];
+  assert.equal(label.parent.className, "safehouse-campaign-head");
+  assert.match(label.textContent, /正在游玩.*当前 2 \/ 3 关.*历史已通关.*22:17/);
+  const steps = () => findAll(label, n => n.dataset.step).map(n => n.dataset.step);
+  assert.deepEqual(steps(), ["done", "current", "pending"]);
+  const track = label.children[0];
+  await mounted.refreshStatuses();
+  assert.equal(label.children[0], track);
+  page.className = "page-view active";
+  live.players = 0;
+  timer.callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(labels()[0], label);
+  assert.match(label.textContent, /游玩未结束.*最远 3 \/ 3 关/);
+  assert.doesNotMatch(label.textContent, /正在游玩/);
+  assert.deepEqual(steps(), ["done", "done", "done"]);
+  assert.equal(state.checks.length, 0);
+  assert.ok(button("收起分卷"));
+  state.history.play_progress_available = false;
+  await mounted.refreshStatuses();
+  assert.equal(label.hidden, true);
+  doc.hidden = true;
+  let polls = 0;
+  services.GetCommunityMapProgress = async () => { polls++; };
+  timer.callback();
+  assert.equal(polls, 0);
+});
+
+test("per-campaign records distinguish first map, historical wins and unavailable data", () => {
+  const entry = { play_progress_available: true, play_progress: [
+    { first_map: "a", status: "completed", total_chapters: 3 },
+    { first_map: "b", status: "interrupted", total_chapters: 4, best_chapter: 3, best_completed_chapters: 2 },
+  ] };
+  const live = { online: true, players: 2, map_id: "x", campaign_first_map: "B", chapter: 1, chapter_count: 4 };
+  const rows = playRows("x", entry, live, {});
+  assert.deepEqual(rows.map(r => [r.state, r.completed]), [["live", 0], ["done", 3]]);
+  assert.deepEqual(playRows("other", entry, live, {}).map(r => r.state), ["done", "paused"]);
+  assert.deepEqual(playRows("x", { play_progress_available: false }, null, {}), []);
+  assert.equal(playRows("x", { play_progress_available: true, play_progress: [] }, null, { chapter_count: 4 })[0].caption, "共 4 关");
+});
+
+test("multi-campaign summary counts the full catalog and leaves skipped chapters unfilled", async t => {
+  const { state, button, parent, mounted } = await fixture(t);
+  state.plan = { id: "p", server: state.config.mapSyncServer, directory: state.root,
+    map_cards: [{ id: "x", role: "single", title: "Campaigns", campaigns: ["A", "B", "C"] }],
+    missing: [{ id: "x", size_bytes: 10 }] };
+  state.history = { play_progress_available: true, maps: [{ id: "x", play_progress_available: true, play_progress: [
+    { first_map: "a", status: "completed", total_chapters: 2 },
+    { first_map: "b", status: "skipped", total_chapters: 3, best_chapter: 2, best_completed_chapters: 0 },
+  ] }] };
+  await button("检查地图").emit("click");
+  await mounted.refreshStatuses();
+  const label = findAll(parent, n => n.className === "safehouse-play-label")[0];
+  assert.match(label.textContent, /已通关 1\/3 个战役.*已跳过.*最远 2 \/ 3 关/);
+  assert.deepEqual(findAll(label, n => n.dataset.step).map(n => n.dataset.step), ["done", "done", "pending", "current", "pending"]);
+  assert.ok(button("下载"));
 });
 
 test("recycle bin reports skipped batches without claiming success or touching manual disabled files", async (t) => {

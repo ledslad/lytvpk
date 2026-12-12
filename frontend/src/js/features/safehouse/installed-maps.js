@@ -1,8 +1,10 @@
 import { formatSyncBytes } from "./presets.js";
 import { createMapProgress } from "./sync-progress.js";
 import { createMapCovers } from "./map-covers.js";
+import { createPlayLabels } from "./play-progress.js";
 
 const labels = {
+  catalog: "待检查",
   syncing: "校验不一致，服务器同步中，请稍后重新检查",
   verified: "校验通过", pending_check: "待校验", checking: "正在校验…", unavailable: "暂无法校验",
   last_verified: "上次校验通过", last_mismatch: "上次校验不一致",
@@ -15,6 +17,7 @@ const groups = [
   ["active", "进行中"], ["removed", "待移除"], ["protected", "已保留"], ["normal", "正常"],
 ];
 const statusGroups = {
+  catalog: [8, "catalog"],
   locked: [-1, "mismatch"], mismatch: [0, "mismatch"], syncing: [0, "mismatch"], last_mismatch: [0, "mismatch"],
   failed: [1, "missing"], missing: [2, "missing"], active: [3, "active"], checking: [3, "active"],
   removed: [4, "removed"], manual: [5, "mismatch"], unavailable: [5, "mismatch"],
@@ -35,7 +38,7 @@ function displayAuthor(value) {
 }
 
 function mapRows(plan, cleanup, locked) {
-  const cards = new Map((plan.map_cards || []).map(item => [item.id, item]));
+  const cards = new Map((plan.catalog || plan.map_cards || []).map(item => [item.id, item]));
   const removed = new Map((plan.removed_cards || []).map(item => [item.filename, item]));
   const replaced = new Map((plan.replacements || []).map(file => [file.name.toLowerCase(), file]));
   const failed = new Set(plan.failed_ids);
@@ -50,6 +53,7 @@ function mapRows(plan, cleanup, locked) {
       source: old ? "" : item.download_url ? "来源：服务器" : "来源：Steam 工坊",
     };
   });
+  for (const item of plan.catalog || []) rows.push({ id: item.id, filename: `${item.id}.vpk`, size: item.size, verification: "catalog" });
   for (const item of plan.installed || []) rows.push({ ...item });
   for (const task of plan.in_progress || []) {
     rows.push({ id: task.map_id, title: task.title, filename: task.map_id ? `${task.map_id}.vpk` : task.title,
@@ -77,8 +81,8 @@ function mapRows(plan, cleanup, locked) {
     if (row.card.title) row.title = row.card.title;
   }
   return rows.sort((a, b) => {
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    if (a.group === "active") return 0;
+    if (a.priority !== b.priority && Math.min(a.priority, b.priority) < 7) return a.priority - b.priority;
+    if (a.priority === 3) return 0;
     return collator.compare(a.title || a.filename, b.title || b.filename) || collator.compare(a.filename, b.filename);
   });
 }
@@ -107,6 +111,7 @@ export function createInstalledMaps(element, button, actions) {
   view.append(header, list);
   const progress = createMapProgress(element, button, actions.transfer, actions.cancel);
   const covers = createMapCovers(element, actions);
+  const play = createPlayLabels(element);
   let campaigns = [];
   let files = [];
   let selected = "all";
@@ -116,6 +121,22 @@ export function createInstalledMaps(element, button, actions) {
   let scroll = 0;
   let context = "";
   let filtered = false;
+
+  // Preserve the first visible campaign, not just a pixel offset, when a
+  // completed check moves problem rows to the front or progress adds lines.
+  function anchor() {
+    if (!list.scrollTop || !list.getBoundingClientRect) return;
+    const top = list.getBoundingClientRect().top;
+    for (const row of list.children) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > top) return { key: row.dataset.anchor, offset: rect.top - top };
+    }
+  }
+  function restore(point) {
+    if (!point?.key) return;
+    const row = Array.from(list.children).find(node => node.dataset.anchor === point.key);
+    if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - point.offset;
+  }
 
   function filter(reset = false, countsOnly = false) {
     if (!reset && list.children.length) scroll = list.scrollTop || 0;
@@ -190,7 +211,9 @@ export function createInstalledMaps(element, button, actions) {
       badge.dataset.main = String(part === "地图包");
       identity.append(badge, element("strong", "", file.filename));
       identity.title = [name, file.source].filter(Boolean).join(" · ");
-    } else identity.append(element("strong", "", name));
+    } else {
+      identity.append(element("strong", "", name));
+    }
     const details = [];
     if (!part && file.card.role === "shared") details.push("共享资源");
     const author = displayAuthor(file.card.author_name);
@@ -201,7 +224,10 @@ export function createInstalledMaps(element, button, actions) {
     if (details.length) identity.append(element("small", "", details.join(" · ")));
     if (file.source && (!part || file.verification === "manual")) identity.append(element("small", "", file.source));
     const controls = element("span", "safehouse-map-controls");
-    row.append(identity, element("span", "safehouse-installed-size", file.size ? formatSyncBytes(file.size) : ""), controls);
+    const local = element("span", "safehouse-local");
+    local.append(element("span", "safehouse-installed-size", file.size ? formatSyncBytes(file.size) : ""));
+    row.append(identity, local, controls);
+    if (!part) play.attach(row, file);
     if (part) {
       const number = partNumber(file);
       const total = file.card.part_total;
@@ -209,14 +235,14 @@ export function createInstalledMaps(element, button, actions) {
     }
     else artwork(row, file);
     if (file.task) {
-      progress.attach(row, controls, file.task);
+      progress.attach(row, controls, file.task, local);
       return row;
     }
     const state = file.verification;
     const status = element("span", "safehouse-installed-state", state === "mismatch" && file.sizeMismatch ? "大小不一致" : labels[state] || "本机已有");
     status.dataset.state = state || "present";
     file.status = status;
-    controls.append(status);
+    local.append(status);
     function action(label, handler, title = label) {
       const node = button(label, () => handler(file));
       node.title = `${title} ${file.filename}`;
@@ -254,7 +280,11 @@ export function createInstalledMaps(element, button, actions) {
       const members = campaign.files;
       const first = members[0];
       const retired = first.retired;
-      if (campaign.key === first || (!retired && members.length === 1)) { first.node = createRow(first); continue; }
+      if (campaign.key === first || (!retired && members.length === 1)) {
+        first.node = createRow(first);
+        first.node.dataset.anchor = `${retired ? "removed" : "map"}:${first.id}`;
+        continue;
+      }
       const main = members.find(f => f.card.role === "main");
       const original = main?.card || first.card;
       campaign.name = retired ? original.group_title || main?.title || original.group_id : main.card.campaigns?.[0] || main.title || main.filename;
@@ -272,7 +302,8 @@ export function createInstalledMaps(element, button, actions) {
       const disposition = readOnly ? "暂不可清理" : first.verification === "kept" ? "本次保留" : "待清理";
       const summary = retired ? `删除前共 ${total} 个文件 · 本机${disposition} ${members.length} 个` : [displayAuthor(main.card.author_name),
         main.card.chapter_count > 0 && `${main.card.chapter_count} 关`, `1 个地图包 · ${members.length - 1} 个依赖包`].filter(Boolean).join(" · ");
-      copy.append(element("strong", "", campaign.name), element("small", "", summary));
+      copy.append(element("strong", "", campaign.name));
+      copy.append(element("small", "", summary));
       const state = element("span", "safehouse-installed-state");
       campaign.state = state;
       if (retired) {
@@ -280,7 +311,10 @@ export function createInstalledMaps(element, button, actions) {
         state.textContent = `${whole ? "整组移除" : "部分移除"} ${members.length}/${total}`;
       } else updateCampaignState(campaign);
       const size = members.every(f => f.size > 0) ? formatSyncBytes(members.reduce((n, f) => n + f.size, 0)) : "";
-      header.append(arrow, copy, element("span", "safehouse-installed-size", size), state);
+      const local = element("span", "safehouse-local");
+      local.append(element("span", "safehouse-installed-size", size), state);
+      header.append(arrow, copy, local);
+      if (!retired) play.attach(header, main);
       if (retired) {
         const workshop = [original.group_workshop_id, main?.card.workshop, original.group_id].find(validWorkshop);
         artwork(header, { retired: true, card: { workshop }, title: campaign.name });
@@ -289,6 +323,7 @@ export function createInstalledMaps(element, button, actions) {
       expand.classList.add("safehouse-view-parts");
       header.append(expand);
       campaign.node = element("li", "safehouse-campaign");
+      campaign.node.dataset.anchor = campaign.key;
       campaign.parts = element("ul", "safehouse-parts");
       campaign.arrow = arrow;
       campaign.expand = expand;
@@ -325,18 +360,21 @@ export function createInstalledMaps(element, button, actions) {
     state.dataset.state = first.verification || "present";
     state.textContent = `${label} ${count}/${files.length}`;
   }
+  function paintVerification(file, state) {
+    file.verification = state;
+    [file.priority, file.group] = statusGroups[state] || [8, "normal"];
+    file.status.dataset.state = state || "present";
+    file.status.textContent = labels[state] || "本机已有";
+  }
   function updateVerification(id, state) {
     const file = files.find(f => !f.retired && f.id === id);
     if (!file?.status) return;
     const previous = file.group;
-    file.verification = state;
-    [file.priority, file.group] = statusGroups[state] || [8, "normal"];
-    file.status.dataset.state = state;
-    file.status.textContent = labels[state];
+    paintVerification(file, state);
     const campaign = campaigns.find(c => c.files.includes(file));
     if (campaign?.state) updateCampaignState(campaign);
     // Keep rows and covers mounted while checks finish; sort only with the final plan.
-    if (previous !== file.group) filter(false, selected === "all");
+    if (previous !== file.group) filter(false, true);
   }
   search.addEventListener("input", () => filter(true));
   function draw() {
@@ -348,10 +386,36 @@ export function createInstalledMaps(element, button, actions) {
     filter();
   }
   function render(plan, cleanup, locked = "") {
-    if (files.length) scroll = list.scrollTop || 0;
-    list.replaceChildren();
     const next = plan && `${plan.server}\n${plan.directory}`;
+    const sameContext = next && next === context && !locked && !readOnly;
+    const point = sameContext && anchor();
+    const rows = plan ? mapRows(plan, cleanup, locked) : [];
+    if (sameContext && !plan.id && files.length) {
+      // A recheck temporarily turns even mismatches into pending rows. Do not
+      // move them down and then back to the top as each hash is resolved.
+      const key = row => `${row.retired ? "removed" : "map"}:${row.id}`;
+      const order = new Map(files.map((row, i) => [key(row), i]));
+      rows.sort((a, b) => (order.get(key(a)) ?? files.length) - (order.get(key(b)) ?? files.length));
+    }
+    // When only the verification changes there is no reason to detach images,
+    // controls, or an expanded group's rows. Actionable changes require a redraw.
+    const plain = row => !row.task && !row.retired && !row.protection &&
+      [undefined, "", "catalog", "pending_check", "checking", "verified", "unavailable", "last_verified"].includes(row.verification);
+    const identity = row => {
+      const card = row.card;
+      return JSON.stringify([row.id, row.title, row.filename, row.size, card.workshop, card.group_id, card.role,
+        card.part, card.part_total, card.author_name, card.chapter_count, card.campaigns, card.cover, card.thumbnail]);
+    };
+    if (sameContext && files.length && rows.length === files.length && rows.every((row, i) =>
+      plain(row) && plain(files[i]) && identity(row) === identity(files[i]))) {
+      rows.forEach((row, i) => paintVerification(files[i], row.verification));
+      for (const campaign of campaigns) if (campaign.state) updateCampaignState(campaign);
+      filter(false, selected === "all");
+      restore(point);
+      return;
+    }
     if (next && next !== context) {
+      list.replaceChildren();
       context = next;
       expanded.clear();
       selected = "all";
@@ -360,18 +424,26 @@ export function createInstalledMaps(element, button, actions) {
     }
     readOnly = Boolean(locked);
     if (readOnly) {
+      list.replaceChildren();
       selected = "all";
       search.value = "";
       scroll = 0;
     }
-    files = plan ? mapRows(plan, cleanup, locked) : [];
+    files = rows;
+    play.reset(plan?.server);
     view.hidden = !files.length;
     draw();
+    restore(point);
   }
   function setBusy(value) {
     busy = value;
     for (const action of buttons) action.disabled = busy || readOnly;
     progress.setBusy(busy || readOnly);
   }
-  return { view, searchBox, render, setBusy, updateVerification, update: progress.update };
+  function updatePlay(...args) {
+    const point = anchor();
+    play.update(...args);
+    restore(point);
+  }
+  return { view, searchBox, render, setBusy, updateVerification, update: progress.update, updatePlay };
 }

@@ -286,6 +286,37 @@ func TestMapSyncChecksAvailableWithoutDownloadAndFailClosedOnOutage(t *testing.T
 	}
 }
 
+func TestStreamLibraryPrecedesDeletionHistoryAndCannotApprove(t *testing.T) {
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	for _, verify := range []bool{false, true} {
+		a := &App{rootDir: t.TempDir(), mapSyncServer: "library.test"}
+		var shown, history bool
+		http.DefaultTransport = workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case publicMapsPath:
+				return workshopJSONResponse(r, fmt.Sprintf(`{"complete":true,"snapshot_id":"s","generated_at":%q,"maps":[{"id":"a","title":"Map","size_bytes":42,"library":{"role":"main","group_id":"a"}}]}`, time.Now().Format(time.RFC3339Nano))), nil
+			case publicMapsPath + "/deleted":
+				if !shown {
+					t.Fatal("catalog blocked on deletion history")
+				}
+				history = true
+			}
+			return nil, fmt.Errorf("offline")
+		})
+		_, err := a.previewSync(false, verify, false, func(update syncPreviewUpdate) {
+			list := update.Library
+			if list == nil || list.Server != "library.test" || len(list.Items) != 1 || list.Items[0].Title != "Map" || list.Items[0].Size != 42 || list.Items[0].GroupID != "a" || update.Preview != nil {
+				t.Fatal("unexpected early catalog", update)
+			}
+			shown = true
+		})
+		if !history || err == nil || a.mapSyncPlan != nil {
+			t.Fatal("incomplete snapshot must remain read-only", history, err, a.mapSyncPlan)
+		}
+	}
+}
+
 func TestStreamMapSyncShowsReadOnlyRowsBeforeHashing(t *testing.T) {
 	isolatePersistentDownloadTasks(t)
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -383,7 +414,11 @@ func TestMapSyncRefreshReusesInstalledAndDownloadHashesAcrossSnapshots(t *testin
 	taskManager.mu.Lock()
 	taskManager.tasks[task.ID] = task
 	taskManager.mu.Unlock()
-	noRead := func(update syncPreviewUpdate) { t.Fatalf("unexpected content read: %+v", update) }
+	noRead := func(update syncPreviewUpdate) {
+		if update.Library == nil {
+			t.Fatalf("unexpected content read: %+v", update)
+		}
+	}
 	for i, state := range []string{"checking", "verified"} {
 		a.mapSyncCache.created = time.Now().Add(-6 * time.Minute)
 		if i == 1 {

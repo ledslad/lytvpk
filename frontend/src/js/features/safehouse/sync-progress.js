@@ -54,7 +54,7 @@ export function createMapProgress(element, button, onAction, onCancel) {
     row.cancel.hidden = task.status !== "pending";
     return changed;
   }
-  function attach(entry, controls, task) {
+  function attach(entry, controls, task, local) {
     const name = task.map_id || task.title;
     const status = element("span", "safehouse-transfer-status");
     const progress = element("progress");
@@ -64,7 +64,8 @@ export function createMapProgress(element, button, onAction, onCancel) {
     const action = button("", () => onAction(task.id, task.status === "paused"));
     const cancel = button("取消", () => onCancel(task.id));
     cancel.setAttribute("aria-label", `取消排队 ${name}`);
-    controls.append(status, action, cancel);
+    local.append(status);
+    controls.append(action, cancel);
     entry.append(progress, info);
     rows.set(task.id, { task, name, status, progress, info, action, cancel });
     update(task);
