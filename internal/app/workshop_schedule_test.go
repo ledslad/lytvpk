@@ -6,7 +6,66 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"vpk-manager/internal/network"
 )
+
+func TestDownloadRouteRechecksOnlyEligibleSteamConnections(t *testing.T) {
+	a := &App{}
+	old := network.GlobalIPSelector
+	t.Cleanup(func() { network.GlobalIPSelector = old })
+	network.GlobalIPSelector = &network.IPSelector{}
+	const steam = "https://cdn.steamusercontent.com/ugc/test"
+	const ip = "192.0.2.4"
+	task := &DownloadTask{UseOptimizedIP: true}
+	ctx := context.Background()
+	if got := a.downloadRouteIP(ctx, task, steam, ""); got != "" {
+		t.Fatal("unexpected cold route", got)
+	}
+	network.GlobalIPSelector.ApplySettings(true, ip, "")
+	if got := a.downloadRouteIP(ctx, task, steam, ""); got != ip {
+		t.Fatal("retry did not pick up available route", got)
+	}
+	if got := a.downloadRouteIP(ctx, task, steam, "192.0.2.3"); got != "192.0.2.3" {
+		t.Fatal("changed active route", got)
+	}
+	if got := a.downloadRouteIP(ctx, task, "https://example.com/file", ""); got != "" {
+		t.Fatal("third party download used Steam route", got)
+	}
+	task.serverMap = &ServerSyncMap{}
+	if got := a.downloadRouteIP(ctx, task, steam, ""); got != "" {
+		t.Fatal("website map used Steam route", got)
+	}
+	task.serverMap, task.UseOptimizedIP = nil, false
+	if got := a.downloadRouteIP(ctx, task, steam, ""); got != "" {
+		t.Fatal("disabled task used Steam route", got)
+	}
+}
+
+func TestDownloadWorkerCount(t *testing.T) {
+	const steam = "https://cdn.steamusercontent.com/ugc/test"
+	const other = "https://example.com/file"
+	const large = 100 << 20
+	workshop := &DownloadTask{WorkshopID: "123"}
+	direct := &DownloadTask{WorkshopID: "direct-1"}
+	for _, tc := range []struct {
+		task *DownloadTask
+		url  string
+		size int64
+		want int
+	}{
+		{workshop, steam, large, 8},
+		{workshop, steam, 6 << 20, 2},
+		{workshop, steam, 0, 1},
+		{direct, steam, large, 8},
+		{direct, other, large, 4},
+		{&DownloadTask{serverMap: &ServerSyncMap{}}, other, large, 2},
+	} {
+		if got := downloadWorkerCount(tc.task, tc.url, tc.size); got != tc.want {
+			t.Errorf("workers for %s (%d): got %d, want %d", tc.url, tc.size, got, tc.want)
+		}
+	}
+}
 
 func TestMapBudgetSyncingDoesNotBlockOtherMaps(t *testing.T) {
 	old := mapBudget

@@ -155,7 +155,6 @@ func (a *App) retryTransfer(ctx context.Context, task *DownloadTask, ip *string,
 	if !errors.As(err, &status) && *ip != "" && network.GlobalIPSelector.GetFixedIP() == "" {
 		network.GlobalIPSelector.MarkFailed(*ip)
 		*ip = network.GlobalIPSelector.GetCachedBestIP()
-		a.saveWorkshopRoute()
 	}
 	taskManager.mu.Lock()
 	if status == 429 || status == 503 {

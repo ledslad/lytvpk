@@ -64,6 +64,7 @@ type VPKFileCache struct {
 
 // App struct
 type App struct {
+	mapArt                 mapArtwork
 	ctx                    context.Context
 	vpkCache               sync.Map // map[string]*VPKFileCache, key是文件路径
 	mu                     sync.RWMutex

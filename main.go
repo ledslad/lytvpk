@@ -48,7 +48,7 @@ func main() {
 		Frameless:        true,
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
-			Handler: backend.CampaignImages(app.GetRootDirectory),
+			Handler: backend.MapImages(app),
 		},
 		BackgroundColour: &options.RGBA{R: 27, G: 38, B: 54, A: 1},
 		OnStartup:        app.Startup,

@@ -2,52 +2,111 @@ package network
 
 import (
 	"context"
-	"path/filepath"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestRestoredRouteCheckedOnceForMatchingOperator(t *testing.T) {
-	const ip = "23.59.72.59"
-	path := filepath.Join(t.TempDir(), "route.json")
-	original := IPSelector{operator: "移动", cachedBestIP: ip, lastCheck: time.Now(), cachedSpeed: 10}
-	if err := original.SaveRoute(path); err != nil {
-		t.Fatal(err)
-	}
-	var s IPSelector
-	s.ApplySettings(true, "", "联通")
-	if err := s.RestoreRoute(path); err != nil || s.GetCachedBestIP() != "" {
-		t.Fatalf("operator mismatch was not ignored: %v", err)
-	}
-	s.ApplySettings(true, "", "移动")
-	if err := s.RestoreRoute(path); err != nil {
-		t.Fatal(err)
-	}
-	// No live network: the only candidate is in cooldown.
-	s.SetIPOptions([]IPOption{{IP: "23.59.72.42", Recommend: "移动"}})
-	s.MarkFailed("23.59.72.42")
-	thumbs := newWorkshopThumbnailProxy(&s)
-	started := 0
-	refresh := func() (IPOption, error) {
-		return s.RefreshRouteContext(context.Background(), false, func() {
-			started++
-			if status := s.RouteStatus(); status.State != "ready" || !status.Selecting || s.GetBestIP("") != ip || thumbs.imageIP() != ip {
-				t.Fatalf("background refresh hid usable route: %+v", status)
-			}
-			if _, err := s.RetestBestIP(context.Background(), func() { t.Fatal("duplicate started") }); err == nil {
-				t.Fatal("manual test overlapped startup")
+func TestDownloadIPWaitsOnlyForActiveColdSelection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var s IPSelector
+		const ip = "192.0.2.5"
+		ctx := context.Background()
+		start := time.Now()
+		if got := s.WaitForDownloadIP(ctx); got != "" || s.IsSelecting() || !time.Now().Equal(start) {
+			t.Fatal("an idle download started a new test or waited")
+		}
+		job := s.beginSelectionLocked(ctx)
+		cancelled, cancel := context.WithCancel(ctx)
+		time.AfterFunc(10*time.Millisecond, cancel)
+		start = time.Now()
+		if got := s.WaitForDownloadIP(cancelled); got != "" || time.Since(start) != 10*time.Millisecond || job.ctx.Err() != nil {
+			t.Fatal("cancelling a download did not release only its waiter")
+		}
+		time.AfterFunc(6*time.Second, func() {
+			if _, err := s.finishSelection(job, []routeResult{{ip: ip, speed: 12}}); err != nil {
+				t.Error(err)
 			}
 		})
+		start = time.Now()
+		if got := s.WaitForDownloadIP(ctx); got != ip || time.Since(start) != 6*time.Second {
+			t.Fatal("download did not adopt a completed probe immediately")
+		}
+		start = time.Now()
+		s.beginSelectionLocked(ctx)
+		if got := s.WaitForDownloadIP(ctx); got != ip || !time.Now().Equal(start) {
+			t.Fatal("retention of a valid cached route failed during refresh")
+		}
+		s.ApplySettings(true, "192.0.2.6", "")
+		if got := s.WaitForDownloadIP(ctx); got != "192.0.2.6" || !time.Now().Equal(start) {
+			t.Fatal("fixed IP should be available immediately")
+		}
+		s.ApplySettings(false, "192.0.2.6", "")
+		if got := s.WaitForDownloadIP(ctx); got != "" || !time.Now().Equal(start) {
+			t.Fatal("disabled optimization should use DNS immediately")
+		}
+	})
+}
+
+func TestRuntimeRouteReuseAndFailure(t *testing.T) {
+	const ip = "23.59.72.59"
+	s := IPSelector{cachedBestIP: ip, lastCheck: time.Now().Add(-24 * time.Hour)}
+	refresh := func() IPOption {
+		t.Helper()
+		option, err := s.RefreshRouteContext(context.Background(), false, func() {
+			t.Fatal("automatic refresh started unexpectedly")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return option
 	}
-	if _, err := refresh(); err == nil || s.GetCachedBestIP() != ip {
-		t.Fatal("failed check discarded valid cache or never ran")
-	}
-	if option, err := refresh(); err != nil || option.IP != ip || started != 1 {
-		t.Fatalf("legacy startup repeated probe: %+v, %v, calls=%d", option, err, started)
+	if refresh().IP != ip || s.GetBestIP("") != ip {
+		t.Fatal("runtime result was discarded")
 	}
 	s.MarkFailed(ip)
-	if option, err := refresh(); err != nil || option.IP != "" || started != 1 || s.RouteStatus().State != "fallback" {
+	if refresh().IP != "" || s.RouteStatus().State != "fallback" {
 		t.Fatal("automatic refresh bypassed the retry delay")
+	}
+}
+
+func TestDownloadWaitsForFailedProbeThenFallsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var s IPSelector
+		ctx := context.Background()
+		job := s.beginSelectionLocked(ctx)
+		time.AfterFunc(4*time.Second, func() {
+			if _, err := s.finishSelection(job, nil); err == nil {
+				t.Error("empty probe succeeded")
+			}
+		})
+		if got := s.WaitForDownloadIP(ctx); got != "" || s.RouteStatus().State != "fallback" {
+			t.Fatal("download did not wait for DNS fallback")
+		}
+	})
+}
+
+func TestProbeUsesOnePrimaryAndTwoFallbackSamples(t *testing.T) {
+	if len(probeFiles) != 3 || probeFiles[0] != steamCDNSpeedTestURL {
+		t.Fatal(probeFiles)
+	}
+	for success := range probeFiles {
+		calls := 0
+		routes := measureRoutes(context.Background(), []IPOption{{IP: "192.0.2.1", Recommend: "移动"}}, "移动", nil,
+			func(_ context.Context, ip, sample string) (float64, time.Duration, error) {
+				if sample != probeFiles[calls] {
+					t.Error("unexpected sample order")
+				}
+				calls++
+				if calls <= success {
+					return 0, 0, errors.New("sample unavailable")
+				}
+				return 10, time.Millisecond, nil
+			})
+		if len(routes) != 1 || calls != success+1 {
+			t.Fatalf("success index %d: %d calls, routes %v", success, calls, routes)
+		}
 	}
 }
 
@@ -74,49 +133,25 @@ func TestSelectionRechecksFailuresAndKeepsBackupOnRetestError(t *testing.T) {
 	}
 }
 
-func TestRouteCacheAndImageFallback(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "route.json")
-	s := IPSelector{cachedBestIP: "192.0.2.10", cachedBestCategory: "test", cachedSpeed: 20, latencyMS: 25, lastCheck: time.Now()}
-	if err := s.SaveRoute(path); err != nil {
-		t.Fatal(err)
-	}
-	var restored IPSelector
-	if err := restored.RestoreRoute(path); err != nil {
-		t.Fatal(err)
-	}
-	thumbs := newWorkshopThumbnailProxy(&restored)
-	if got := restored.RouteStatus(); got.Option.IP != s.cachedBestIP || got.Speed != 20 || got.LatencyMS != 25 || thumbs.imageIP() != s.cachedBestIP {
+func TestRuntimeRouteAndImageFallback(t *testing.T) {
+	const ip = "192.0.2.10"
+	s := IPSelector{cachedBestIP: ip, cachedBestCategory: "test", cachedSpeed: 20, latencyMS: 25, lastCheck: time.Now()}
+	thumbs := newWorkshopThumbnailProxy(&s)
+	if got := s.RouteStatus(); got.Option.IP != ip || got.Speed != 20 || got.LatencyMS != 25 || thumbs.imageIP() != ip {
 		t.Fatal(got)
 	}
-	thumbs.imageFailed(s.cachedBestIP)
-	if thumbs.imageIP() != "" || restored.GetCachedBestIP() != s.cachedBestIP {
+	thumbs.imageFailed(ip)
+	if thumbs.imageIP() != "" || s.GetCachedBestIP() != ip {
 		t.Fatal("image failure affected download route")
 	}
-	restored.backups = []routeResult{{ip: "192.0.2.11", speed: 12, latency: 30 * time.Millisecond}}
-	restored.MarkFailed(s.cachedBestIP)
-	if got := restored.RouteStatus(); got.Option.IP != "192.0.2.11" || got.Speed != 12 || thumbs.imageIP() != got.Option.IP {
+	s.backups = []routeResult{{ip: "192.0.2.11", speed: 12, latency: 30 * time.Millisecond}}
+	s.MarkFailed(ip)
+	if got := s.RouteStatus(); got.Option.IP != "192.0.2.11" || got.Speed != 12 || thumbs.imageIP() != got.Option.IP {
 		t.Fatal(got)
 	}
-	restored.MarkFailed("192.0.2.11")
-	if restored.RouteStatus().State != "fallback" || thumbs.imageIP() != "" {
+	s.MarkFailed("192.0.2.11")
+	if s.RouteStatus().State != "fallback" || thumbs.imageIP() != "" {
 		t.Fatal("did not fall back")
-	}
-}
-
-func TestRouteCacheRejectsExpiredAndPrivateAddresses(t *testing.T) {
-	for _, tc := range []struct {
-		ip  string
-		age time.Duration
-	}{{"192.0.2.1", 31 * time.Minute}, {"10.0.0.1", time.Minute}, {"192.0.2.1", -time.Minute}} {
-		path := filepath.Join(t.TempDir(), "route.json")
-		s := IPSelector{cachedBestIP: tc.ip, lastCheck: time.Now().Add(-tc.age)}
-		if err := s.SaveRoute(path); err != nil {
-			t.Fatal(err)
-		}
-		var restored IPSelector
-		if err := restored.RestoreRoute(path); err != nil || restored.GetCachedBestIP() != "" {
-			t.Fatalf("accepted %v: %v", tc, err)
-		}
 	}
 }
 
@@ -139,9 +174,5 @@ func TestRouteStatusOnlyShowsValidSelection(t *testing.T) {
 	s.lastCheck = time.Now()
 	if route := s.RouteStatus(); route.State != "ready" || route.Option.IP != s.cachedBestIP || route.Option.Category != "test" {
 		t.Fatal(route)
-	}
-	s.lastCheck = time.Now().Add(-31 * time.Minute)
-	if s.GetCachedBestIPOption().IP != "" || s.RouteStatus().State != "idle" {
-		t.Fatal("expired address still visible")
 	}
 }

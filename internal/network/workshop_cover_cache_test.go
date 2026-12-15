@@ -83,10 +83,10 @@ func TestWorkshopCoverDiskIntegrity(t *testing.T) {
 	}
 }
 
-func TestSelectedRouteExpiryAndFailure(t *testing.T) {
+func TestSelectedRouteRuntimeReuseAndFailure(t *testing.T) {
 	s := IPSelector{cachedBestIP: "192.0.2.1", lastCheck: time.Now().Add(-31 * time.Minute)}
-	if s.GetCachedBestIP() != "" {
-		t.Fatal("expired IP selected")
+	if s.GetCachedBestIP() != "192.0.2.1" {
+		t.Fatal("runtime result expired")
 	}
 	s.cachedBestIP = "192.0.2.2"
 	s.lastCheck = time.Now()

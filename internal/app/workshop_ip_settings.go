@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -71,25 +70,11 @@ func (a *App) RefreshWorkshopIP() error {
 	if !settings.Enabled || settings.FixedIP != "" {
 		return errors.New("请先开启自动优选")
 	}
-	return a.queueWorkshopIPSelection(settings, network.GlobalIPSelector, true)
-}
-
-func (a *App) saveWorkshopRoute() {
-	if a.configDir == "" {
-		return
-	}
-	if err := network.GlobalIPSelector.SaveRoute(filepath.Join(a.configDir, "workshop-route.json")); err != nil {
-		log.Printf("保存优选线路缓存失败: %v", err)
-	}
+	_, err := a.queueWorkshopIPSelection(settings, network.GlobalIPSelector, true)
+	return err
 }
 
 func (a *App) startWorkshopRouteMonitor() {
-	settings := a.GetWorkshopIPSettings()
-	if settings.Enabled && settings.FixedIP == "" && a.configDir != "" {
-		if err := network.GlobalIPSelector.RestoreRoute(filepath.Join(a.configDir, "workshop-route.json")); err != nil {
-			log.Printf("读取优选线路缓存失败: %v", err)
-		}
-	}
 	a.startWorkshopIPSelection()
 	ctx := a.ctx
 	if ctx == nil {
@@ -129,10 +114,10 @@ func (a *App) ReselectWorkshopIP() error {
 	if !settings.Enabled || settings.FixedIP != "" {
 		return errors.New("请先开启自动优选 IP")
 	}
-	return a.runWorkshopIPSelection(appCtx, settings, network.GlobalIPSelector, true)
+	return a.runWorkshopIPSelection(appCtx, network.GlobalIPSelector, true)
 }
 
-func (a *App) runWorkshopIPSelection(appCtx context.Context, expected WorkshopIPSettings, selector workshopIPSettingsSelector, force bool) error {
+func (a *App) runWorkshopIPSelection(appCtx context.Context, selector workshopIPSettingsSelector, force bool) error {
 	ctx := appCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -144,13 +129,8 @@ func (a *App) runWorkshopIPSelection(appCtx context.Context, expected WorkshopIP
 			runtime.EventsEmit(appCtx, "ip_selection_start", nil)
 		}
 	})
-	if started && ctx.Err() == nil {
-		if selector == network.GlobalIPSelector && a.GetWorkshopIPSettings() == expected {
-			a.saveWorkshopRoute()
-		}
-		if appCtx != nil {
-			runtime.EventsEmit(appCtx, "ip_selection_end", nil)
-		}
+	if started && appCtx != nil && ctx.Err() == nil {
+		runtime.EventsEmit(appCtx, "ip_selection_end", nil)
 	}
 	return err
 }
@@ -224,19 +204,21 @@ func (a *App) startWorkshopIPSelectionWithSelector(selector workshopIPSettingsSe
 	}
 }
 
-func (a *App) queueWorkshopIPSelection(expected WorkshopIPSettings, selector workshopIPSettingsSelector, force bool) error {
+func (a *App) queueWorkshopIPSelection(expected WorkshopIPSettings, selector workshopIPSettingsSelector, force bool) (<-chan struct{}, error) {
 	a.mu.RLock()
 	pool := a.goroutinePool
 	ctx := a.ctx
 	a.mu.RUnlock()
 	if pool == nil || pool.IsClosed() || (ctx != nil && ctx.Err() != nil) {
-		return errors.New("优选服务不可用")
+		return nil, errors.New("优选服务不可用")
 	}
 	// The bounded application pool can be occupied by scanning/import tasks.
 	// Its blocking Submit would keep the settings UI waiting after persistence
 	// already succeeded. The existing default pool admits this independent
 	// background job immediately; the selector deduplicates probes.
+	done := make(chan struct{})
 	if err := ants.Submit(func() {
+		defer close(done)
 		a.mu.RLock()
 		current := a.workshopIPSettingsLocked()
 		ctx := a.ctx
@@ -244,14 +226,14 @@ func (a *App) queueWorkshopIPSelection(expected WorkshopIPSettings, selector wor
 		if pool.IsClosed() || current != expected || !current.Enabled || current.FixedIP != "" || (ctx != nil && ctx.Err() != nil) {
 			return
 		}
-		if err := a.runWorkshopIPSelection(ctx, expected, selector, force); err != nil && !errors.Is(err, context.Canceled) {
+		if err := a.runWorkshopIPSelection(ctx, selector, force); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("后台优选 IP: %v", err)
 		}
 	}); err != nil {
 		// Persistence already succeeded. A full/closed worker pool must not be
 		// reported as a failed settings save or roll back the saved selection.
 		log.Printf("无法启动优选 IP 任务: %v", err)
-		return err
+		return nil, err
 	}
-	return nil
+	return done, nil
 }

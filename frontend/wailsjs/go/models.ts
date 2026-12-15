@@ -1313,6 +1313,8 @@ export namespace app {
 	    }
 	}
 	export class SyncMapCard {
+	    artwork?: string;
+	    display_only?: boolean;
 	    id: string;
 	    group_id: string;
 	    role: string;
@@ -1335,6 +1337,8 @@ export namespace app {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.artwork = source["artwork"];
+	        this.display_only = source["display_only"];
 	        this.id = source["id"];
 	        this.group_id = source["group_id"];
 	        this.role = source["role"];

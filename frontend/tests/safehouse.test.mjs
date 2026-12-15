@@ -724,6 +724,24 @@ test("a scoped group confirms manual files and excludes repairs, shared resource
   assert.deepEqual(state.started, []);
 });
 
+test("display-only parts share local artwork without authorizing a batch", async t => {
+  const { state, parent, button, mounted } = await fixture(t);
+  const artwork = "/map-covers/" + "a".repeat(64);
+  state.plan = { id: "display", server: "cd.fastbot.top", directory: state.root,
+    missing: [{ id: "test" }, { id: "part" }],
+    map_cards: ["test", "part"].map((id, index) => ({
+      id, group_id: "test", role: index ? "dependency" : "main",
+      display_only: true, title: "Campaign", artwork, thumbnail: "network",
+    })) };
+  await button("检查地图").emit("click");
+  await mounted.refreshStatuses();
+  assert.match(parent.textContent, /1 个地图包 · 1 个依赖包/);
+  assert.doesNotMatch(parent.textContent, /补齐本组/);
+  const images = findAll(parent, n => n.tagName === "img");
+  assert.ok(images.length >= 2);
+  assert.ok(images.every(img => img.src === artwork));
+});
+
 test("current map artwork falls back to its own server and never queries retired covers", async t => {
   const { state, parent, button, mounted } = await fixture(t);
   const thumbnail = "https://cd.fastbot.top/api/public/maps/test/thumbnail?v=1";
@@ -871,7 +889,7 @@ test("server scenery reuses the campaign, fades only on load and ignores late ar
   live = { ...live, map: "c1m1_hotel", map_id: "a" };
   await mounted.refreshStatuses();
   const third = images()[1];
-  assert.equal(third.src, "https://gd.fastbot.top/api/public/maps/a/thumbnail");
+  assert.equal(third.src, "/map-current/gd.fastbot.top/a");
   globalThis.window.matchMedia = () => ({ matches: true });
   await third.emit("load");
   assert.equal(images()[0], third);

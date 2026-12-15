@@ -119,7 +119,8 @@ export function createMapCovers(element, actions) {
   function create(card, retired) {
     const tile = element("span", "safehouse-cover");
     tile.append(actions.icon("folder"));
-    if (card.cover || card.thumbnail) tile.append(mapImage(element, card.cover, card.thumbnail));
+    if (card.artwork) tile.append(mapImage(element, card.artwork));
+    else if (card.cover || card.thumbnail) tile.append(mapImage(element, card.cover, card.thumbnail));
     else if (retired && observer && card.workshop) {
       tile.dataset.workshop = card.workshop;
       observer.observe(tile);

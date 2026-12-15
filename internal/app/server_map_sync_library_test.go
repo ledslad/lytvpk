@@ -128,7 +128,7 @@ func TestSyncLibraryApprovalAndPostcheck(t *testing.T) {
 			t.Fatalf("postcheck requested %s", r.URL)
 		}
 		switch r.URL.String() {
-		case "https://" + communityMapServer + publicMapsPath + "/deleted?limit=1000&offset=0&" + mapSyncLibraryQuery:
+		case "https://" + communityMapServer + publicMapsPath + "/deleted?limit=1000&offset=0&" + mapSyncDeletedQuery:
 			return workshopJSONResponse(r, `{"complete":true,"snapshot_id":"stable","items":[],"total":0}`), nil
 		case communityMapCatalogURL:
 			return workshopJSONResponse(r, `{"files":[{"id":"part.vpk","name":"part.vpk","category":"maps","size":4,"download_url":"/d/part.vpk"}]}`), nil

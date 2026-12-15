@@ -17,6 +17,42 @@ import (
 
 var downloadTaskSequence atomic.Uint64
 
+func downloadWorkerCount(task *DownloadTask, rawURL string, size int64) int {
+	limit := 4
+	switch {
+	case task.serverMap != nil:
+		limit = 2
+	case network.IsSteamDownloadURL(rawURL), task.WorkshopID != "" && !strings.HasPrefix(task.WorkshopID, "direct-"):
+		limit = 8
+	}
+	return network.CalculateThreadCount(size, limit)
+}
+
+func (a *App) downloadRouteIP(ctx context.Context, task *DownloadTask, rawURL, current string) string {
+	if task.serverMap != nil || !task.UseOptimizedIP || !network.IsSteamDownloadURL(rawURL) {
+		return ""
+	}
+	if current != "" {
+		return current
+	}
+	selector := network.GlobalIPSelector
+	// A startup download can reach the queue before the monitor reserves
+	// the probe. If another caller wins the race, join that probe below.
+	if selector.RouteStatus().State == "idle" && ctx.Err() == nil {
+		settings := a.GetWorkshopIPSettings()
+		if settings.Enabled && settings.FixedIP == "" {
+			if done, err := a.queueWorkshopIPSelection(settings, selector, false); err == nil {
+				select {
+				case <-ctx.Done():
+					return ""
+				case <-done:
+				}
+			}
+		}
+	}
+	return selector.WaitForDownloadIP(ctx)
+}
+
 type ExistingWorkshopFile struct {
 	WorkshopID string `json:"workshop_id"`
 	Name       string `json:"name"`
@@ -216,7 +252,6 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 	}
 
 	// IP Optimization
-	var bestIP string
 	// Check global preferred IP setting
 	if task.serverMap == nil && a.GetWorkshopPreferredIP() {
 		taskManager.mu.Lock()
@@ -224,9 +259,7 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 		taskManager.mu.Unlock()
 	}
 
-	if task.serverMap == nil && task.UseOptimizedIP && network.IsSteamDownloadURL(downloadUrl) {
-		bestIP = network.GlobalIPSelector.GetCachedBestIP()
-	}
+	bestIP := a.downloadRouteIP(ctx, task, downloadUrl, "")
 	if ctx.Err() != nil {
 		return
 	}
@@ -253,11 +286,7 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 		return
 	}
 
-	workers := 4
-	if task.serverMap != nil {
-		workers = 2
-	}
-	threadCount := network.CalculateThreadCount(totalSize, workers)
+	threadCount := downloadWorkerCount(task, downloadUrl, totalSize)
 
 	// Use chunked download if multiple threads are needed
 	taskManager.mu.RLock()
@@ -270,6 +299,7 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 		var finalPath string
 		var err error
 		for attempt := 0; ; attempt++ {
+			bestIP = a.downloadRouteIP(ctx, task, downloadUrl, bestIP)
 			finalPath, err = a.processChunkedDownload(ctx, task, downloadUrl, bestIP, totalSize, threadCount, tempDir)
 			if !a.retryTransfer(ctx, task, &bestIP, attempt, err) {
 				break
@@ -334,6 +364,7 @@ func (a *App) processDownloadTask(ctx context.Context, task *DownloadTask, downl
 	var tempPath, cd string
 	var err error
 	for attempt := 0; ; attempt++ {
+		bestIP = a.downloadRouteIP(ctx, task, downloadUrl, bestIP)
 		tempPath, cd, err = a.downloadSingle(ctx, task, downloadUrl, bestIP, tempDir)
 		if !a.retryTransfer(ctx, task, &bestIP, attempt, err) {
 			break

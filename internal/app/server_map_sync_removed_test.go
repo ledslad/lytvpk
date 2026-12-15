@@ -29,7 +29,7 @@ func TestSyncRemovedSnapshotFreshClient(t *testing.T) {
 			t.Fatalf("unexpected source %s", r.URL)
 		}
 		switch r.URL.RequestURI() {
-		case "/api/public/maps?sync_mode=allowlist-v1&sync_protection=v1&library=v1":
+		case "/api/public/maps?sync_mode=allowlist-v1&sync_protection=v1&library=v1&display_library=v1":
 			return workshopJSONResponse(r, fmt.Sprintf(`{"complete":true,"snapshot_id":"stable","generated_at":%q,"maps":%s}`, time.Now().Format(time.RFC3339Nano), active)), nil
 		case "/api/public/maps/deleted?limit=1000&offset=0&sync_mode=allowlist-v1&sync_protection=v1&library=v1":
 			return workshopJSONResponse(r, fmt.Sprintf(`{"complete":true,"snapshot_id":"stable","total":4,"next_offset":2,"items":[{"id":"main","status":"removed","library":%s},{"id":"legacy","status":"removed"}]}`, a)), nil

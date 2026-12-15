@@ -28,7 +28,8 @@ import (
 const defaultMapSyncServer = communityMapServer
 const publicMapsPath = "/api/public/maps"
 const mapSyncAllowlistQuery = "sync_mode=allowlist-v1&sync_protection=v1"
-const mapSyncLibraryQuery = mapSyncAllowlistQuery + "&library=v1"
+const mapSyncDeletedQuery = mapSyncAllowlistQuery + "&library=v1"
+const mapSyncLibraryQuery = mapSyncDeletedQuery + "&display_library=v1"
 
 type ServerSyncMap struct {
 	card          SyncMapCard
@@ -213,7 +214,7 @@ func fetchSyncDeletions(client *http.Client, base string, current serverSyncMani
 	offset, total := 0, -1
 	for page := 0; page < 11; page++ {
 		var deleted serverSyncManifest
-		if err := syncJSON(client, fmt.Sprintf("%s%s/deleted?limit=1000&offset=%d&%s", base, publicMapsPath, offset, mapSyncLibraryQuery), &deleted); err != nil {
+		if err := syncJSON(client, fmt.Sprintf("%s%s/deleted?limit=1000&offset=%d&%s", base, publicMapsPath, offset, mapSyncDeletedQuery), &deleted); err != nil {
 			return current, err
 		}
 		if !deleted.Complete || deleted.AllowlistEnabled || deleted.SnapshotID != current.SnapshotID || deleted.Items == nil || deleted.Total < 0 || deleted.Total > 10000 || (total != -1 && total != deleted.Total) {

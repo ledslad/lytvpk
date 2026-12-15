@@ -2,15 +2,9 @@ package network
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net"
-	"os"
-	"path/filepath"
 	"time"
 )
-
-const routeLifetime = 30 * time.Minute
 
 // Only use fixed public Steam resources, never a user's signed download link.
 var probeFiles = []string{
@@ -65,7 +59,6 @@ func (s *IPSelector) finishSelection(selection *ipSelection, routes []routeResul
 	if err := selection.ctx.Err(); err != nil {
 		return IPOption{}, err
 	}
-	s.refreshRestored = false
 	now := time.Now()
 	usable := routes[:0]
 	for _, r := range routes {
@@ -74,7 +67,6 @@ func (s *IPSelector) finishSelection(selection *ipSelection, routes []routeResul
 		}
 	}
 	if len(usable) == 0 {
-		s.expireSelectionLocked()
 		if s.cachedBestIP == "" {
 			s.retryAt = now.Add(time.Minute)
 		}
@@ -84,73 +76,4 @@ func (s *IPSelector) finishSelection(selection *ipSelection, routes []routeResul
 	s.backups = usable[1:]
 	s.lastCheck, s.retryAt = now, time.Time{}
 	return s.cachedOptionLocked(), nil
-}
-
-type routeCache struct {
-	IPRouteStatus
-	Operator string `json:"operator,omitempty"`
-}
-
-func (s *IPSelector) RestoreRoute(path string) error {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var cached routeCache
-	if err := json.Unmarshal(data, &cached); err != nil {
-		return err
-	}
-	checked := time.UnixMilli(cached.CheckedAt)
-	ip := net.ParseIP(cached.Option.IP)
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || cached.State != "ready" || time.Since(checked) >= routeLifetime || checked.After(time.Now()) {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.disabled && s.fixedIP == "" && s.cachedBestIP == "" && s.operator == cached.Operator && !time.Now().Before(s.failedUntil[cached.Option.IP]) {
-		s.cachedBestIP, s.cachedBestCategory = cached.Option.IP, cached.Option.Category
-		s.cachedSpeed, s.latencyMS, s.lastCheck = cached.Speed, cached.LatencyMS, checked
-		s.refreshRestored = true
-	}
-	return nil
-}
-
-func (s *IPSelector) SaveRoute(path string) error {
-	s.routeWriteMu.Lock()
-	defer s.routeWriteMu.Unlock()
-	s.mu.Lock()
-	status := routeCache{IPRouteStatus: s.routeStatusLocked(), Operator: s.operator}
-	auto := !s.disabled && s.fixedIP == ""
-	s.mu.Unlock()
-	if !auto {
-		return nil
-	}
-	status.Selecting = false
-	if status.State != "ready" {
-		err := os.Remove(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	data, err := json.Marshal(status)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".route-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }

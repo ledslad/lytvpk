@@ -193,7 +193,6 @@ type IPSelector struct {
 	latencyMS           int64
 	backups             []routeResult
 	lastCheck           time.Time
-	refreshRestored     bool
 	failedUntil         map[string]time.Time
 	retryAt             time.Time
 	selection           *ipSelection
@@ -207,7 +206,6 @@ type IPSelector struct {
 	ipOptionsLoad       *ipOptionsLoad
 	ipOptionsError      error
 	ipCategories        map[string]string
-	routeWriteMu        sync.Mutex
 	mu                  sync.RWMutex
 }
 
@@ -306,9 +304,8 @@ func (s *IPSelector) IsSelecting() bool {
 }
 
 func (s *IPSelector) GetCachedSpeed() float64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireSelectionLocked()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.cachedSpeed
 }
 
@@ -346,8 +343,26 @@ func (s *IPSelector) MarkFailed(ip string) {
 	}
 }
 
-// Request paths never start a test or wait for the background selector.
+// Image requests never start a test or wait for the background selector.
 func (s *IPSelector) GetBestIP(_ string) string {
+	return s.GetCachedBestIP()
+}
+
+// Cancelling one download must not cancel the shared selection.
+func (s *IPSelector) WaitForDownloadIP(ctx context.Context) string {
+	s.mu.RLock()
+	var done <-chan struct{}
+	if !s.disabled && s.fixedIP == "" && s.cachedBestIP == "" && s.selection != nil {
+		done = s.selection.ctx.Done()
+	}
+	s.mu.RUnlock()
+	if done != nil {
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-done:
+		}
+	}
 	return s.GetCachedBestIP()
 }
 
@@ -355,20 +370,12 @@ func (s *IPSelector) clearRouteLocked() {
 	s.cachedBestIP, s.cachedBestCategory = "", ""
 	s.cachedSpeed, s.latencyMS = 0, 0
 	s.lastCheck = time.Time{}
-	s.refreshRestored = false
 	s.backups = nil
 }
 
-func (s *IPSelector) expireSelectionLocked() {
-	if !s.lastCheck.IsZero() && time.Since(s.lastCheck) >= routeLifetime {
-		s.clearRouteLocked()
-	}
-}
-
 func (s *IPSelector) GetCachedBestIP() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireSelectionLocked()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.disabled {
 		return ""
 	}
@@ -403,13 +410,8 @@ type IPRouteStatus struct {
 
 // RouteStatus only reads the local selection; opening settings never starts a probe.
 func (s *IPSelector) RouteStatus() IPRouteStatus {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.routeStatusLocked()
-}
-
-func (s *IPSelector) routeStatusLocked() IPRouteStatus {
-	s.expireSelectionLocked()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	switch {
 	case s.disabled:
 		return IPRouteStatus{State: "idle"}
@@ -562,10 +564,7 @@ func (s *IPSelector) RefreshRouteContext(ctx context.Context, force bool, onStar
 		s.mu.Unlock()
 		return IPOption{}, err
 	}
-	// The legacy startup setter can run after the monitor already finished.
-	// Only a disk hit needs one background check while still fresh.
-	s.expireSelectionLocked()
-	if !force && !s.refreshRestored && (s.cachedBestIP != "" || time.Now().Before(s.retryAt)) {
+	if !force && (s.cachedBestIP != "" || time.Now().Before(s.retryAt)) {
 		option := s.cachedOptionLocked()
 		s.mu.Unlock()
 		return option, nil

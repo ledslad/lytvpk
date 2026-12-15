@@ -546,8 +546,9 @@ function createCommunityView(parent, services) {
       if (live?.map_id && ![".", ".."].includes(live.map_id)) {
         match = cards.find(card => card.id === live.map_id);
         if (match?.role === "dependency") match = cards.find(card => card.id === match.group_id && card.role === "main") || match;
-        if (!match?.cover && !match?.thumbnail) {
-          match = { thumbnail: `https://${preset.address}/api/public/maps/${encodeURIComponent(live.map_id)}/thumbnail` };
+        if (match?.artwork) match = { cover: match.artwork };
+        else if (!match?.cover && !match?.thumbnail) {
+          match = { cover: `/map-current/${preset.address}/${encodeURIComponent(live.map_id)}` };
         }
       }
       showScenery(element, output, live?.map_id ? match?.cover : officialCover(live?.map), match?.thumbnail);

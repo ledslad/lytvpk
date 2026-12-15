@@ -46,7 +46,11 @@ func (s *workshopThumbnailProxy) loadThumbnail(k workshopThumbnailCacheKey) (wor
 }
 
 func (s *workshopThumbnailProxy) readCoverRecord(path string, key [32]byte, limit int64, age time.Duration) []byte {
-	if s.diskDir == "" {
+	return readCoverRecord(s.diskDir, path, key, limit, age)
+}
+
+func readCoverRecord(dir, path string, key [32]byte, limit int64, age time.Duration) []byte {
+	if dir == "" {
 		return nil
 	}
 	f, err := os.Open(path)
@@ -55,7 +59,7 @@ func (s *workshopThumbnailProxy) readCoverRecord(path string, key [32]byte, limi
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || time.Since(st.ModTime()) > age || st.Size() <= 64 || st.Size() > limit+64 {
+	if err != nil || !st.Mode().IsRegular() || (age > 0 && time.Since(st.ModTime()) > age) || st.Size() <= 64 || st.Size() > limit+64 {
 		return nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, st.Size()))
@@ -79,8 +83,15 @@ func (s *workshopThumbnailProxy) saveThumbnail(k workshopThumbnailCacheKey, data
 }
 
 func (s *workshopThumbnailProxy) writeCoverRecord(path string, key [32]byte, data []byte) {
+	writeCoverRecord(s.diskDir, path, key, data)
+}
+
+func writeCoverRecord(dir, path string, key [32]byte, data []byte) {
+	if dir == "" {
+		return
+	}
 	digest := sha256.Sum256(data)
-	f, err := os.CreateTemp(s.diskDir, ".cover-*")
+	f, err := os.CreateTemp(dir, ".cover-*")
 	if err != nil {
 		return
 	}
@@ -91,6 +102,65 @@ func (s *workshopThumbnailProxy) writeCoverRecord(path string, key [32]byte, dat
 	}
 	// Cache writes are optional; use an atomic replacement even on collisions.
 	_ = os.Rename(f.Name(), path)
+}
+
+// Map covers have versioned identities and their own bounded storage. Each
+// bucket has four slots so two active maps rarely evict each other on startup.
+type MapCoverStore struct{ Dir string }
+
+// A catalog can outlive the process that registered its local image URLs.
+// Remember just the winning cache key, never a path, URL, or proxy token.
+func (s MapCoverStore) Reference(id string, key [32]byte) {
+	sum := sha256.Sum256([]byte(id))
+	path := filepath.Join(s.Dir, fmt.Sprintf("art-%04x.ref", binary.BigEndian.Uint16(sum[:2])%4096))
+	if !bytes.Equal(readCoverRecord(s.Dir, path, sum, 32, 0), key[:]) {
+		writeCoverRecord(s.Dir, path, sum, key[:])
+	}
+}
+
+func (s MapCoverStore) Lookup(id string) []byte {
+	return s.LookupRecent(id, 0)
+}
+
+func (s MapCoverStore) LookupRecent(id string, age time.Duration) []byte {
+	sum := sha256.Sum256([]byte(id))
+	path := filepath.Join(s.Dir, fmt.Sprintf("art-%04x.ref", binary.BigEndian.Uint16(sum[:2])%4096))
+	if raw := readCoverRecord(s.Dir, path, sum, 32, age); len(raw) == 32 {
+		return s.Load([32]byte(raw), 0)
+	}
+	return nil
+}
+
+func NewMapCoverStore() MapCoverStore { return MapCoverStore{Dir: thumbnailDirectory()} }
+
+func (s MapCoverStore) Load(key [32]byte, age time.Duration) []byte {
+	for i := range 4 {
+		path := filepath.Join(s.Dir, fmt.Sprintf("map-%02x-%d.cover", key[0], i))
+		if data := readCoverRecord(s.Dir, path, key, workshopThumbnailFrameOutput, age); data != nil {
+			return data
+		}
+	}
+	return nil
+}
+
+func (s MapCoverStore) Save(key [32]byte, data []byte) {
+	if s.Dir == "" || len(data) == 0 || len(data) > workshopThumbnailFrameOutput {
+		return
+	}
+	var path string
+	var oldest time.Time
+	for i := range 4 {
+		slot := filepath.Join(s.Dir, fmt.Sprintf("map-%02x-%d.cover", key[0], i))
+		st, err := os.Stat(slot)
+		if err != nil {
+			path = slot
+			break
+		}
+		if path == "" || st.ModTime().Before(oldest) {
+			path, oldest = slot, st.ModTime()
+		}
+	}
+	writeCoverRecord(s.Dir, path, key, data)
 }
 
 // Keep only Steam URLs, never the process-specific localhost port or token.

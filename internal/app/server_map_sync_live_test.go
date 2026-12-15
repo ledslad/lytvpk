@@ -15,9 +15,9 @@ import (
 func TestLiveCDNextShareLibrary(t *testing.T) {
 	const base = "https://cd.fastbot.top"
 	allowed := map[string]bool{
-		base + "/api/public/maps?sync_mode=allowlist-v1&sync_protection=v1&library=v1": true,
-		"https://l4d2.fastbot.top/api/v1/catalog":                                      true,
-		"https://l4d2.fastbot.top/api/v1/map-checksums":                                true,
+		base + "/api/public/maps?sync_mode=allowlist-v1&sync_protection=v1&library=v1&display_library=v1": true,
+		"https://l4d2.fastbot.top/api/v1/catalog":                                                         true,
+		"https://l4d2.fastbot.top/api/v1/map-checksums":                                                   true,
 	}
 	client := syncSourceClient(30 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

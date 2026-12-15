@@ -47,7 +47,7 @@ func TestMapSyncCardsSeparateGroupAndWorkshopTargets(t *testing.T) {
 
 func TestSyncLibraryWireAndApprovalIsolation(t *testing.T) {
 	client := &http.Client{Transport: workshopRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.RequestURI() != "/api/public/maps?sync_mode=allowlist-v1&sync_protection=v1&library=v1" {
+		if r.URL.RequestURI() != "/api/public/maps?sync_mode=allowlist-v1&sync_protection=v1&library=v1&display_library=v1" {
 			t.Fatalf("unexpected request: %s", r.URL)
 		}
 		return workshopJSONResponse(r, fmt.Sprintf(`{"complete":true,"allowlist_enabled":true,"snapshot_id":"same","generated_at":%q,"maps":[

@@ -330,7 +330,7 @@ export function createInstalledMaps(element, button, actions) {
       members.sort((a, b) => Number(b === main) - Number(a === main) || partNumber(a) - partNumber(b) || collator.compare(a.filename, b.filename));
       const missing = members.filter(f => f.group === "missing");
       const targets = missing.length ? missing : members.filter(f => f.repair);
-      if (!retired && !readOnly && (targets.length === 1 || missing.length > 1)) {
+      if (!retired && !readOnly && (targets.length === 1 || (missing.length > 1 && !members.some(f => f.card.display_only)))) {
         const target = targets[0];
         const action = targets.length > 1
           ? button(`补齐本组 ${targets.length}`, () => actions.downloadGroup(main.id, targets))
@@ -404,7 +404,7 @@ export function createInstalledMaps(element, button, actions) {
     const identity = row => {
       const card = row.card;
       return JSON.stringify([row.id, row.title, row.filename, row.size, card.workshop, card.group_id, card.role,
-        card.part, card.part_total, card.author_name, card.chapter_count, card.campaigns, card.cover, card.thumbnail]);
+        card.part, card.part_total, card.author_name, card.chapter_count, card.campaigns, card.artwork, card.display_only, card.cover, card.thumbnail]);
     };
     if (sameContext && files.length && rows.length === files.length && rows.every((row, i) =>
       plain(row) && plain(files[i]) && identity(row) === identity(files[i]))) {

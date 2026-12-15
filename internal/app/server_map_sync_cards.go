@@ -20,6 +20,7 @@ func (m *ServerSyncMap) UnmarshalJSON(data []byte) error {
 	var row struct {
 		wireMap
 		Library *SyncMapCard `json:"library"`
+		Display *SyncMapCard `json:"display_library"`
 	}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
@@ -28,11 +29,27 @@ func (m *ServerSyncMap) UnmarshalJSON(data []byte) error {
 	if row.Library != nil {
 		m.hasLibrary = true
 		m.card = *row.Library
+		m.card.DisplayOnly = false
+		m.card.Artwork = ""
+		// Local relations are for rendering only. Never let a second digest or
+		// a display group replace an existing Workshop authorization.
+		if d := row.Display; d != nil && m.card.Role == "single" && m.WorkshopID == "" {
+			m.card.ThumbnailVersion = d.ThumbnailVersion
+			if d.GroupID != "" && (d.Role == "main" && d.GroupID == m.ID || d.Role == "dependency" && d.GroupID != m.ID) {
+				m.card.DisplayOnly = true
+				m.card.GroupID, m.card.Role = d.GroupID, d.Role
+				if d.Title != "" {
+					m.card.Title = d.Title
+				}
+			}
+		}
 	}
 	return nil
 }
 
 type SyncMapCard struct {
+	Artwork          string   `json:"artwork,omitempty"`
+	DisplayOnly      bool     `json:"display_only,omitempty"`
 	ID               string   `json:"id"`
 	GroupID          string   `json:"group_id"`
 	Role             string   `json:"role"`
@@ -116,6 +133,7 @@ func (a *App) syncMapCards(server string, maps []ServerSyncMap) []SyncMapCard {
 		}
 		cards = append(cards, card)
 	}
+	a.mapArt.register(a.GetRootDirectory(), server, cards)
 	return cards
 }
 
@@ -137,6 +155,9 @@ func (p *serverMapSyncPlan) selectMissingGroup(groupID string, ids []string) err
 	members := make(map[string]bool)
 	seen := make(map[string]bool)
 	for _, card := range p.MapCards {
+		if card.DisplayOnly {
+			continue
+		}
 		key := strings.ToLower(card.ID)
 		if seen[key] {
 			return invalid
