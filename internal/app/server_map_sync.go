@@ -681,18 +681,23 @@ func (a *App) planFromManifest(serverDownloadOnly, verifyMapContents bool, cache
 		plan.RemovedCards = syncRemovedCards(plan.Cleanup, manifest.Items)
 		return plan
 	}
-	if report != nil && verifyMapContents {
-		draft := build(syncVerification{digests: cache.digests, deferHashes: true})
-		if !slices.ContainsFunc(draft.Installed, func(m SyncInstalledMap) bool { return m.Verification == "pending_check" }) {
+	verification := syncVerification{digests: cache.digests}
+	if verifyMapContents {
+		var pending []syncHashJob
+		draft := build(syncVerification{digests: cache.digests, pending: &pending})
+		if len(pending) == 0 {
 			return draft, nil
 		}
 		// Display only: no approval ID or stored plan until every local hash is resolved.
 		draft.ID = ""
-		if !report(syncPreviewUpdate{Preview: &draft.ServerMapSyncPreview}) {
+		if report != nil && !report(syncPreviewUpdate{Preview: &draft.ServerMapSyncPreview}) {
 			return serverMapSyncPlan{}, errors.New("同步预览已失效")
 		}
+		if err := verification.hashPending(root, pending, syncHashLimit, report); err != nil {
+			return serverMapSyncPlan{}, err
+		}
 	}
-	return build(syncVerification{digests: cache.digests, report: report}), nil
+	return build(verification), nil
 }
 
 func resolveSyncProtectedLocalIDs(root string, local []ServerSyncLocal, manifest serverSyncManifest, localRules []string) {

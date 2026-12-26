@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -362,12 +363,97 @@ func TestStreamMapSyncShowsReadOnlyRowsBeforeHashing(t *testing.T) {
 	if err != nil || final.ID == "" || a.mapSyncPlan == nil || len(final.Replacements) != 1 || final.Replacements[0].Name != "replace.vpk" || len(final.Installed) != 2 || final.Installed[1].Verification != "unavailable" {
 		t.Fatal(final, err)
 	}
-	if strings.Join(events, " ") != "draft ok:checking ok:verified replace:checking replace:mismatch gone:checking gone:unavailable" {
+	if len(events) != 7 || events[0] != "draft" {
 		t.Fatal(events)
+	}
+	for id, state := range map[string]string{"ok": "verified", "replace": "mismatch", "gone": "unavailable"} {
+		start := slices.Index(events, id+":checking")
+		if start < 1 || slices.Index(events, id+":"+state) <= start {
+			t.Fatal(events)
+		}
 	}
 	next, err := a.previewSync(false, true, true, func(update syncPreviewUpdate) { t.Fatal("rehashing an unchanged file", update) })
 	if err != nil || len(next.Replacements) != 1 || len(next.Installed) != 1 || next.Installed[0].Verification != "verified" {
 		t.Fatal(next, err)
+	}
+}
+
+func TestStreamMapSyncSupersededDuringHashing(t *testing.T) {
+	isolatePersistentDownloadTasks(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := syncManifestCache{root: root, server: defaultMapSyncServer, verify: true, created: time.Now()}
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("file")))
+	for i := range syncHashLimit + 3 {
+		id := fmt.Sprintf("map%d", i)
+		if err := os.WriteFile(filepath.Join(root, id+".vpk"), []byte("file"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cache.manifest.Maps = append(cache.manifest.Maps, ServerSyncMap{ID: id, Size: 4, SHA256: sum})
+	}
+	a := &App{rootDir: root, mapSyncCache: cache}
+	started, finished := 0, 0
+	_, err = a.previewSync(false, true, true, func(update syncPreviewUpdate) {
+		switch update.State {
+		case "checking":
+			started++
+		case "verified":
+			finished++
+			a.mapSyncMu.Lock()
+			a.resetMapSync()
+			a.mapSyncMu.Unlock()
+		}
+	})
+	if err == nil || started != syncHashLimit || finished != 1 || a.mapSyncPlan != nil || len(a.mapSyncCache.digests) != 0 {
+		t.Fatal(err, started, finished, a.mapSyncPlan)
+	}
+}
+
+func BenchmarkMapSyncHash(b *testing.B) {
+	root := b.TempDir()
+	data := make([]byte, 16<<20)
+	var manifest serverSyncManifest
+	var local []ServerSyncLocal
+	for i := range 16 {
+		id := fmt.Sprintf("map%d", i)
+		data[0] = byte(i)
+		path := filepath.Join(root, id+".vpk")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			b.Fatal(err)
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		local = append(local, ServerSyncLocal{Name: st.Name(), Size: st.Size(), Modified: st.ModTime().UnixNano()})
+		manifest.Maps = append(manifest.Maps, ServerSyncMap{ID: id, Size: st.Size(), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))})
+	}
+	build := func(v syncVerification) serverMapSyncPlan {
+		return assembleSyncPlan(defaultMapSyncServer, root, manifest, local, false, true, nil, v)
+	}
+	want := build(syncVerification{})
+	if want.Present != len(local) {
+		b.Fatal(want)
+	}
+	for _, limit := range []int{1, 2, 4} {
+		b.Run(fmt.Sprintf("readers-%d", limit), func(b *testing.B) {
+			b.SetBytes(int64(len(data) * len(local)))
+			for b.Loop() {
+				var jobs []syncHashJob
+				v := syncVerification{digests: make(syncFileDigests)}
+				build(syncVerification{digests: v.digests, pending: &jobs})
+				if limit > 1 {
+					if err := v.hashPending(root, jobs, limit, nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+				if got := build(v); got.ID != want.ID || len(v.digests) != len(local) {
+					b.Fatal(got)
+				}
+			}
+		})
 	}
 }
 

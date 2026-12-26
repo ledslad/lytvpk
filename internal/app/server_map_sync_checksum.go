@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"vpk-manager/internal/platform/protocol"
@@ -193,20 +194,75 @@ func (cache syncFileDigests) digest(root string, file ServerSyncLocal) (string, 
 }
 
 type syncVerification struct {
-	digests     syncFileDigests
-	deferHashes bool
-	report      func(syncPreviewUpdate) bool
+	digests syncFileDigests
+	pending *[]syncHashJob
+	failed  map[string]bool
+}
+
+type syncHashJob struct {
+	file   ServerSyncLocal
+	remote ServerSyncMap
+}
+
+const syncHashLimit = 4
+
+func (v *syncVerification) hashPending(root string, pending []syncHashJob, limit int, report func(syncPreviewUpdate) bool) error {
+	type result struct {
+		job syncHashJob
+		sum string
+		err error
+	}
+	results := make(chan result, limit)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	v.failed = make(map[string]bool)
+	// Only the coordinator touches the cache and emits progress. In-flight reads
+	// can always finish into the buffered channel if the preview is superseded.
+	for active := 0; active > 0 || len(pending) > 0; {
+		for active < limit && len(pending) > 0 {
+			job := pending[0]
+			pending = pending[1:]
+			if report != nil && !report(syncPreviewUpdate{ID: job.remote.ID, State: "checking"}) {
+				return errors.New("同步预览已失效")
+			}
+			active++
+			workers.Go(func() {
+				sum, err := syncFileSHA256(filepath.Join(root, job.file.Name), &job.file)
+				results <- result{job, sum, err}
+			})
+		}
+		r := <-results
+		active--
+		file, remote := r.job.file, r.job.remote
+		state := "unavailable"
+		if r.err != nil {
+			v.failed[file.Name] = true
+		} else {
+			v.digests[file.Name] = syncFileDigest{file.Size, file.Modified, r.sum}
+			state = syncDigestState(remote, r.sum)
+		}
+		if report != nil && !report(syncPreviewUpdate{ID: remote.ID, State: state}) {
+			return errors.New("同步预览已失效")
+		}
+	}
+	return nil
+}
+
+func syncDigestState(remote ServerSyncMap, sum string) string {
+	if sum == remote.SHA256 {
+		return "verified"
+	}
+	if remote.SourceProblem == cloudSyncMessage {
+		return "syncing"
+	}
+	return "mismatch"
 }
 
 func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing ServerSyncLocal, verification syncVerification) {
 	cache := verification.digests
-	var checking bool
 	record := func(state string) {
 		plan.recordInstalled(remote, existing)
 		plan.Installed[len(plan.Installed)-1].Verification = state
-		if checking {
-			verification.report(syncPreviewUpdate{ID: remote.ID, State: state})
-		}
 	}
 	trustedID := existing.WorkshopID == "" || (protocol.IsValidWorkshopID(remote.WorkshopID) && (existing.WorkshopID == remote.ID || existing.WorkshopID == remote.WorkshopID))
 	if !trustedID {
@@ -229,15 +285,14 @@ func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing Ser
 			record("checking")
 			return
 		}
-		if !cached && verification.deferHashes {
+		if !cached && verification.pending != nil {
+			*verification.pending = append(*verification.pending, syncHashJob{existing, remote})
 			record("pending_check")
 			return
 		}
-		if !cached && verification.report != nil {
-			if !verification.report(syncPreviewUpdate{ID: remote.ID, State: "checking"}) {
-				return // Superseded previews are discarded by previewSync.
-			}
-			checking = true
+		if verification.failed[existing.Name] {
+			record("unavailable")
+			return
 		}
 		sum, err := cache.digest(plan.Directory, existing)
 		if err != nil {
@@ -261,9 +316,6 @@ func (plan *serverMapSyncPlan) addVerifiedMap(remote ServerSyncMap, existing Ser
 	plan.Replacements = append(plan.Replacements, existing)
 	plan.Missing = append(plan.Missing, remote)
 	plan.Bytes += remote.Size
-	if checking {
-		verification.report(syncPreviewUpdate{ID: remote.ID, State: "mismatch"})
-	}
 }
 
 // Narrow a copy of the approved plan. Never accept a client-supplied path or URL.
